@@ -230,7 +230,7 @@ function checkNewPassword(p1, p2, what = 'A senha') {
 
 // ---------- Passo 1: repositório + token ----------
 function renderSetup({ repo = '', message = '' } = {}) {
-  app.innerHTML = authShell(icons.wallet, 'Finanças do Casal', 'Conectar este aparelho', `
+  app.innerHTML = authShell(icons.wallet, 'Finanças', 'Conectar este aparelho', `
     <form class="card" id="setup-form" novalidate>
       <h2>Repositório de dados</h2>
       <p class="note">Os dados ficam criptografados em um repositório <b>privado</b> do seu GitHub.</p>
