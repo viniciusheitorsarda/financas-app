@@ -64,13 +64,42 @@ export const newSalt = () => b64(randomBytes(16));
 
 // ---------------------------------------------------------------------
 // Cofre: um arquivo criptografado, com sincronização e controle de conflito
+//
+// Salvamento em segundo plano: commit() aplica a alteração na memória na hora
+// (a tela não espera o GitHub) e uma fila envia para o repositório por trás.
+// Enquanto o envio não termina, uma cópia JÁ CRIPTOGRAFADA fica no aparelho
+// ("caixa de saída"): se o app for fechado ou faltar internet, ela é enviada
+// na próxima vez que o app abrir.
 // ---------------------------------------------------------------------
+const RETRY_MS = 15_000;
+const isTransient = (e) => e?.name === 'TypeError'
+  || /Failed to fetch|NetworkError|Load failed/i.test(String(e?.message || ''))
+  || (e?.name === 'GitHubError' && (e.status >= 500 || (e.status === 403 && /rate limit/i.test(e.message))));
+
 export class Vault {
+  // Avisos para a tela (definidos pelo app.js):
+  //   onStatus(vault)        → mudou o estado do envio (vault.saving / vault.offline)
+  //   onError(vault, error)  → erro que precisa de ação (token expirado, senha trocada…)
+  //   onLost(vault, count)   → alterações descartadas por conflito com outro aparelho
+  static onStatus = () => {};
+  static onError = () => {};
+  static onLost = () => {};
+  static all = new Set();
+
   // opts: { mode, path, token, ref, key, salt, iter, localKey }
   constructor(opts) {
     Object.assign(this, { mode: 'github', data: null, sha: null, etag: null }, opts);
     this.queue = Promise.resolve();
+    this.pending = [];   // alterações ainda não enviadas (reaplicadas em caso de conflito)
+    this.dirty = false;  // dados recuperados da caixa de saída, ainda não enviados
+    this.offline = false;
+    this.flushing = null;
+    this.retryTimer = null;
+    if (this.mode !== 'local') Vault.all.add(this);
   }
+
+  get outboxKey() { return `outbox:${this.ref.owner}/${this.ref.repo}/${this.path}`; }
+  get saving() { return this.pending.length > 0 || this.dirty; }
 
   async reload() {
     if (this.mode === 'local') {
@@ -81,6 +110,7 @@ export class Vault {
     const res = await github.getFile(this.token, this.ref, this.path);
     if (res.notFound) throw new AppError(`O arquivo ${this.path} não foi encontrado no repositório.`);
     await this.accept(res);
+    await this.restoreOutbox();
   }
 
   async accept(res) {
@@ -91,13 +121,36 @@ export class Vault {
     this.etag = res.etag;
   }
 
+  // Alterações que ficaram na caixa de saída (app fechado antes de terminar o envio).
+  async restoreOutbox() {
+    let box = null;
+    try { box = await local.get(this.outboxKey); } catch { return; }
+    if (!box) return;
+    // Só reaproveita se o arquivo do GitHub ainda é a versão sobre a qual ela foi feita.
+    // Se mudou, ou o envio chegou a terminar, ou outro aparelho salvou depois: vale o GitHub.
+    if (box.base === this.sha) {
+      try {
+        const env = parseEnvelope(box.text);
+        if (env.kdf.salt === this.salt) {
+          this.data = await decryptEnvelope(env, this.key);
+          this.dirty = true;
+          this.scheduleFlush(0);
+          return;
+        }
+      } catch { /* cópia ilegível: descarta */ }
+    }
+    await local.del(this.outboxKey).catch(() => {});
+  }
+
   // Busca a versão mais recente. Retorna true se algo mudou.
   async pull() {
     if (this.mode === 'local') return false;
+    if (this.saving || this.flushing) return false; // não sobrescreve o que ainda está sendo enviado
     const res = await github.getFile(this.token, this.ref, this.path, this.etag);
     if (res.notModified) return false;
     if (res.notFound) throw new AppError(`O arquivo ${this.path} sumiu do repositório.`);
     if (res.sha === this.sha) { this.etag = res.etag; return false; }
+    if (this.saving || this.flushing) return false; // algo foi salvo durante a busca
     await this.accept(res);
     return true;
   }
@@ -112,40 +165,98 @@ export class Vault {
     this.data = data;
   }
 
-  // Aplica uma alteração e grava. Se o outro aparelho salvou antes,
-  // busca a versão nova e reaplica a mesma alteração (sem perder nada).
-  commit(mutate) {
-    return this.enqueue(async () => {
-      if (this.mode === 'local') {
-        const draft = structuredClone(this.data);
-        mutate(draft);
-        await local.set(this.localKey, draft);
-        this.data = draft;
-        return;
-      }
-      for (let attempt = 0; attempt < 4; attempt++) {
-        const draft = structuredClone(this.data);
-        mutate(draft);
-        const text = await buildEnvelope(draft, this.key, this.salt, this.iter);
-        try {
-          this.sha = await github.putFile(this.token, this.ref, this.path, text, this.sha, COMMIT_MESSAGE);
-          this.etag = null;
-          this.data = draft;
-          return;
-        } catch (e) {
-          if (!isConflict(e)) throw e;
-          this.etag = null;
-          await this.pull();
-        }
-      }
-      throw new AppError('Não foi possível salvar agora. Tente novamente.');
-    });
+  // Aplica uma alteração. A validação roda na hora (os erros aparecem no formulário);
+  // o envio ao GitHub continua em segundo plano. Se o outro aparelho salvou antes,
+  // busca a versão nova e reaplica as alterações pendentes (sem perder nada).
+  async commit(mutate) {
+    const draft = structuredClone(this.data);
+    mutate(draft);
+    if (this.mode === 'local') {
+      await local.set(this.localKey, draft);
+      this.data = draft;
+      return;
+    }
+    this.data = draft;
+    this.pending.push(mutate);
+    this.status();
+    this.scheduleFlush(0);
   }
 
+  // Espera tudo o que está pendente ser enviado (lança o erro, se houver).
+  async flush() {
+    if (this.mode === 'local') return;
+    while (this.saving) {
+      if (!this.flushing) {
+        this.flushing = this.enqueue(() => this.flushNow()).finally(() => { this.flushing = null; });
+      }
+      await this.flushing;
+    }
+  }
+
+  scheduleFlush(delay) {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      this.flush().then(() => {
+        if (this.offline) { this.offline = false; this.status(); }
+      }, (e) => {
+        if (isTransient(e)) {
+          this.offline = true;
+          this.status();
+          this.scheduleFlush(RETRY_MS);
+        } else {
+          Vault.onError(this, e);
+        }
+      });
+    }, delay);
+  }
+
+  async flushNow() {
+    let conflicts = 0;
+    while (this.saving) {
+      const count = this.pending.length;
+      const text = await buildEnvelope(this.data, this.key, this.salt, this.iter);
+      await local.set(this.outboxKey, { base: this.sha, text }).catch(() => {});
+      try {
+        this.sha = await github.putFile(this.token, this.ref, this.path, text, this.sha, COMMIT_MESSAGE);
+      } catch (e) {
+        if (!isConflict(e)) throw e;
+        if (++conflicts > 4) throw new AppError('Não foi possível salvar agora. Tente novamente.');
+        await this.rebase();
+        continue;
+      }
+      this.etag = null;
+      this.pending.splice(0, count);
+      this.dirty = false;
+      if (!this.saving) await local.del(this.outboxKey).catch(() => {});
+    }
+    this.status();
+  }
+
+  // Conflito: pega a versão do GitHub e reaplica por cima as alterações pendentes.
+  async rebase() {
+    const res = await github.getFile(this.token, this.ref, this.path);
+    if (res.notFound) throw new AppError(`O arquivo ${this.path} sumiu do repositório.`);
+    let lost = this.dirty ? 1 : 0; // a cópia recuperada não tem como ser reaplicada
+    await this.accept(res);
+    const kept = [];
+    for (const mutate of this.pending) {
+      const draft = structuredClone(this.data);
+      try { mutate(draft); this.data = draft; kept.push(mutate); } catch { lost++; }
+    }
+    this.pending = kept;
+    this.dirty = false;
+    if (lost) Vault.onLost(this, lost);
+  }
+
+  status() { Vault.onStatus(this); }
+
   // Recriptografa o arquivo com uma nova chave (troca de senha).
-  changeKey(key, salt, iter) {
+  async changeKey(key, salt, iter) {
+    if (this.mode !== 'local') await this.flush();
     return this.enqueue(async () => {
       if (this.mode !== 'local') {
+        await this.flushNow();
         await this.pull();
         const text = await buildEnvelope(this.data, key, salt, iter);
         this.sha = await github.putFile(this.token, this.ref, this.path, text, this.sha, COMMIT_MESSAGE);
@@ -159,6 +270,17 @@ export class Vault {
     const p = this.queue.then(run, run);
     this.queue = p.catch(() => {});
     return p;
+  }
+
+  // Há algo ainda não enviado em algum cofre?
+  static anySaving() {
+    for (const v of Vault.all) if (v.saving) return true;
+    return false;
+  }
+
+  // Tenta enviar agora o que estiver pendente (ex.: a internet voltou).
+  static flushAll() {
+    for (const v of Vault.all) if (v.saving && !v.flushing) v.scheduleFlush(0);
   }
 }
 

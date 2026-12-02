@@ -583,6 +583,7 @@ async function syncInvest() {
 
 async function sync({ silent = true } = {}) {
   if (!S.personal) return;
+  Vault.flushAll();
   try {
     let changed = await S.personal.pull();
     if (S.couple) changed = (await S.couple.pull()) || changed;
@@ -594,10 +595,44 @@ async function sync({ silent = true } = {}) {
   }
 }
 
-// Ao voltar para o app, busca as novidades.
+// Ao voltar para o app, envia o que ficou pendente e busca as novidades.
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && S.personal && Date.now() - state.syncedAt > 20_000) sync();
+  if (document.visibilityState !== 'visible') return;
+  Vault.flushAll();
+  if (S.personal && Date.now() - state.syncedAt > 20_000) sync();
 });
+
+// ---------- Salvamento em segundo plano ----------
+// O app não espera o GitHub: a alteração aparece na hora e é enviada por trás.
+// O indicador no canto mostra "Salvando…" (só se demorar) ou "Sem internet".
+let saveStatusTimer = null;
+function updateSaveStatus() {
+  const el = document.getElementById('save-status');
+  if (!el) return;
+  const all = [...Vault.all].filter((v) => v.saving);
+  const offline = all.some((v) => v.offline);
+  clearTimeout(saveStatusTimer);
+  if (!all.length) { el.classList.remove('show', 'offline'); return; }
+  const show = () => {
+    el.textContent = offline ? 'Sem internet · salvo no aparelho' : 'Salvando…';
+    el.classList.toggle('offline', offline);
+    el.classList.add('show');
+  };
+  if (offline || el.classList.contains('show')) show();
+  else saveStatusTimer = setTimeout(show, 700);
+}
+Vault.onStatus = updateSaveStatus;
+Vault.onError = (vault, e) => { updateSaveStatus(); handleSessionError(e); };
+Vault.onLost = (vault, count) => {
+  toast(count === 1
+    ? 'Uma alteração não pôde ser salva porque o item foi alterado em outro aparelho.'
+    : `${count} alterações não puderam ser salvas porque os itens foram alterados em outro aparelho.`, { error: true });
+  if (!document.querySelector('.sheet')) route();
+};
+window.addEventListener('online', () => Vault.flushAll());
+// Fechar a aba no computador com algo pendente: o navegador pergunta antes.
+// (No celular não há aviso, mas a cópia criptografada fica no aparelho e é enviada ao reabrir.)
+window.addEventListener('beforeunload', (ev) => { if (Vault.anySaving()) ev.preventDefault(); });
 
 function monthSwitch() {
   return `

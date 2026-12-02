@@ -342,6 +342,23 @@ button.list-item:active, a.list-item:active { background: var(--card-2); }
 #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 #toast.error { background: var(--red); color: #fff; }
 
+/* Indicador do salvamento em segundo plano */
+#save-status {
+  position: fixed; top: calc(8px + var(--safe-t)); right: 10px; z-index: 55;
+  display: flex; align-items: center; gap: 6px;
+  background: rgba(20,19,30,.92); color: #cfcde0; border: 1px solid rgba(255,255,255,.08);
+  padding: 5px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  opacity: 0; pointer-events: none; transition: opacity .2s;
+}
+#save-status.show { opacity: 1; }
+#save-status::before {
+  content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--proj);
+  animation: save-pulse 1s ease-in-out infinite alternate;
+}
+#save-status.offline { color: #fde68a; }
+#save-status.offline::before { background: #fbbf24; animation: none; }
+@keyframes save-pulse { from { opacity: .35; } to { opacity: 1; } }
+
 /* ---------- Auth / setup ---------- */
 .auth {
   min-height: 100vh; min-height: 100dvh; padding: calc(40px + var(--safe-t)) 22px 30px;
