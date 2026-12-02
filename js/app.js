@@ -912,6 +912,11 @@ function openTxForm({ type = 'despesa', tx = null } = {}) {
       </div>
     </div>
     <form id="tx-form" novalidate>
+      <div class="field" id="tx-cat-field">
+        <label for="tx-cat">Categoria</label>
+        <select id="tx-cat"></select>
+        <div class="note hidden" id="tx-hint">Conta poupança: use <b>Rendimentos</b> para juros. Outras categorias contam como aporte.</div>
+      </div>
       <div class="field">
         <label for="tx-desc">Descrição</label>
         <input class="input" id="tx-desc" maxlength="120" autocomplete="off" placeholder="Opcional" value="${esc(tx?.description || '')}">
@@ -931,11 +936,6 @@ function openTxForm({ type = 'despesa', tx = null } = {}) {
       <div class="field" id="tx-to-field">
         <label for="tx-to">Para a conta</label>
         <select id="tx-to">${accountOptions(toId)}</select>
-      </div>
-      <div class="field" id="tx-cat-field">
-        <span class="label">Categoria</span>
-        <div class="chips wrap" id="tx-cats"></div>
-        <div class="note hidden" id="tx-hint">Conta poupança: use <b>Rendimentos</b> para juros. Outras categorias contam como aporte.</div>
       </div>
       <div class="form-error" id="tx-error"></div>
       <div class="btn-row">
@@ -968,18 +968,20 @@ function openTxForm({ type = 'despesa', tx = null } = {}) {
   };
   accountSel.addEventListener('change', syncHint);
 
+  // Categorias em lista suspensa, da mais usada (por esta pessoa) para a menos usada.
+  const usage = new Map();
+  for (const t of D().transactions) if (t.category_id) usage.set(t.category_id, (usage.get(t.category_id) || 0) + 1);
+  const catSel = sheet.querySelector('#tx-cat');
+  catSel.addEventListener('change', () => { selectedCat = catSel.value || null; });
   const renderCats = () => {
-    const cats = D().categories.filter((c) => c.kind === current).sort((a, b) => a.name.localeCompare(b.name));
+    const cats = D().categories.filter((c) => c.kind === current)
+      .sort((a, b) => (usage.get(b.id) || 0) - (usage.get(a.id) || 0) || a.name.localeCompare(b.name));
     if (selectedCat && !cats.some((c) => c.id === selectedCat)) selectedCat = null;
-    const box = sheet.querySelector('#tx-cats');
-    box.innerHTML = cats.length
-      ? cats.map((c) => `<button type="button" class="chip ${c.id === selectedCat ? 'active' : ''}" data-cat="${esc(c.id)}"><span class="dot" data-color="${esc(c.color)}"></span>${esc(c.name)}</button>`).join('')
-      : '<span class="muted small">Nenhuma categoria. Crie em Mais → Categorias.</span>';
-    applyStyles(box);
-    box.querySelectorAll('[data-cat]').forEach((b) => b.addEventListener('click', () => {
-      selectedCat = b.dataset.cat;
-      box.querySelectorAll('[data-cat]').forEach((x) => x.classList.toggle('active', x === b));
-    }));
+    catSel.innerHTML = cats.length
+      ? `<option value="" ${selectedCat ? '' : 'selected'} disabled>Escolha a categoria</option>`
+        + cats.map((c) => `<option value="${esc(c.id)}" ${c.id === selectedCat ? 'selected' : ''}>${esc(c.name)}</option>`).join('')
+      : '<option value="">Nenhuma categoria (crie em Mais → Categorias)</option>';
+    catSel.disabled = !cats.length;
   };
 
   const setType = (t) => {

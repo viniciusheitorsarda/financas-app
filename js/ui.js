@@ -28,8 +28,63 @@ export function openSheet(html, { onClose } = {}) {
   root.append(backdrop, sheet);
   backdrop.addEventListener('click', () => closeSheet());
   current = { backdrop, sheet, onClose };
+  enableSwipeToClose(sheet, backdrop);
   document.body.style.overflow = 'hidden';
   return sheet;
+}
+
+// Arrastar o dedo para baixo fecha a janela (quando ela está rolada até o topo).
+function enableSwipeToClose(sheet, backdrop) {
+  let startX = 0, startY = 0, dy = 0, t0 = 0, tracking = false, dragging = false;
+  const reset = (animate) => {
+    sheet.style.transition = animate ? 'transform .2s ease' : '';
+    backdrop.style.transition = animate ? 'opacity .2s ease' : '';
+    sheet.style.transform = '';
+    backdrop.style.opacity = '';
+  };
+  sheet.addEventListener('touchstart', (e) => {
+    tracking = e.touches.length === 1 && sheet.scrollTop <= 0;
+    dragging = false;
+    dy = 0;
+    if (!tracking) return;
+    startX = e.touches[0].clientX;
+    startY = e.touches[0].clientY;
+    t0 = Date.now();
+  }, { passive: true });
+  sheet.addEventListener('touchmove', (e) => {
+    if (!tracking) return;
+    const x = e.touches[0].clientX - startX;
+    dy = e.touches[0].clientY - startY;
+    if (!dragging) {
+      // Só vira "arrastar" se o movimento for para baixo e mais vertical que horizontal.
+      if (Math.abs(dy) < 8 && Math.abs(x) < 8) return;
+      if (dy <= 0 || Math.abs(x) > dy || sheet.scrollTop > 0) { tracking = false; return; }
+      dragging = true;
+      sheet.style.transition = 'none';
+      backdrop.style.transition = 'none';
+      if (document.activeElement && sheet.contains(document.activeElement)) document.activeElement.blur();
+    }
+    e.preventDefault();
+    const d = Math.max(0, dy);
+    sheet.style.transform = `translateY(${d}px)`;
+    backdrop.style.opacity = String(Math.max(0, 1 - d / Math.max(sheet.offsetHeight, 1)));
+  }, { passive: false });
+  const end = () => {
+    if (!dragging) { tracking = false; return; }
+    tracking = dragging = false;
+    const fast = dy > 50 && Date.now() - t0 < 300;
+    if (dy > Math.min(120, sheet.offsetHeight * 0.25) || fast) {
+      sheet.style.transition = 'transform .18s ease';
+      backdrop.style.transition = 'opacity .18s ease';
+      sheet.style.transform = 'translateY(100%)';
+      backdrop.style.opacity = '0';
+      setTimeout(() => { if (current?.sheet === sheet) closeSheet(); }, 170);
+    } else {
+      reset(true);
+    }
+  };
+  sheet.addEventListener('touchend', end);
+  sheet.addEventListener('touchcancel', end);
 }
 
 export function closeSheet() {
