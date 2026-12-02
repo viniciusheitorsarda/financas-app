@@ -1,4 +1,5 @@
 import { esc, applyStyles } from './utils.js';
+import { closeKeypad } from './keypad.js';
 
 // ---------- Toast ----------
 let toastTimer;
@@ -27,10 +28,54 @@ export function openSheet(html, { onClose } = {}) {
   applyStyles(sheet);
   root.append(backdrop, sheet);
   backdrop.addEventListener('click', () => closeSheet());
-  current = { backdrop, sheet, onClose };
+  current = { backdrop, sheet, onClose, unfit: fitAboveKeyboard(sheet) };
   enableSwipeToClose(sheet, backdrop);
   document.body.style.overflow = 'hidden';
   return sheet;
+}
+
+// Teclado aberto (principalmente no iPhone): o teclado não encolhe a página, ele
+// cobre a parte de baixo e o Safari empurra a tela para cima. Aqui a janela é
+// reposicionada para caber exatamente na área visível acima do teclado (e rola
+// por dentro), em vez de a página inteira ser empurrada.
+function fitAboveKeyboard(sheet) {
+  const vv = window.visualViewport;
+  if (!vv) return () => {};
+  let frame = 0;
+  const apply = () => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      const layoutH = document.documentElement.clientHeight;
+      const keyboard = layoutH - vv.height;
+      if (keyboard < 100) {
+        sheet.classList.remove('kb');
+        sheet.style.maxHeight = sheet.style.top = sheet.style.bottom = '';
+        return;
+      }
+      sheet.classList.add('kb');
+      sheet.style.maxHeight = `${Math.floor(vv.height - 6)}px`;
+      sheet.style.bottom = 'auto';
+      sheet.style.top = `${Math.round(vv.offsetTop + vv.height - sheet.offsetHeight)}px`;
+      // Mantém o campo em foco visível dentro da janela.
+      const el = document.activeElement;
+      if (el && sheet.contains(el) && el.getBoundingClientRect) {
+        const r = el.getBoundingClientRect();
+        const sr = sheet.getBoundingClientRect();
+        const footer = sheet.querySelector('.btn-row')?.offsetHeight || 0;
+        if (r.bottom > sr.bottom - footer || r.top < sr.top) {
+          el.scrollIntoView({ block: 'center' });
+        }
+      }
+    });
+  };
+  vv.addEventListener('resize', apply);
+  vv.addEventListener('scroll', apply);
+  apply();
+  return () => {
+    cancelAnimationFrame(frame);
+    vv.removeEventListener('resize', apply);
+    vv.removeEventListener('scroll', apply);
+  };
 }
 
 // Arrastar o dedo para baixo fecha a janela (quando ela está rolada até o topo).
@@ -88,8 +133,10 @@ function enableSwipeToClose(sheet, backdrop) {
 }
 
 export function closeSheet() {
+  closeKeypad();
   if (!current) return;
   const { backdrop, sheet, onClose } = current;
+  current.unfit();
   current = null;
   backdrop.remove();
   sheet.remove();

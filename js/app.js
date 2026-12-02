@@ -8,6 +8,7 @@ import { deriveKey, deriveRawKey, importRawKey, sealText, openText, ITERATIONS }
 import { local } from './store.js';
 import { icons } from './icons.js';
 import { toast, openSheet, closeSheet, confirmSheet, busy } from './ui.js';
+import { bindNumericKeypad } from './keypad.js';
 import {
   esc, applyStyles, money, bindMoneyInput, today, yesterday, currentMonth, shiftMonth,
   monthLabel, monthShort, dayLabel, shortDate, pct, parsePercent, friendlyError, AppError,
@@ -547,6 +548,7 @@ function route() {
   const tab = TAB_OF[name] || (routes[name] ? name : 'inicio');
   app.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   const { html, bind } = render();
+  view.dataset.page = name;
   view.innerHTML = html;
   applyStyles(view);
   bindMonthSwitch(view);
@@ -745,9 +747,9 @@ function accountItem(a, { button = false } = {}) {
       <span class="icon-circle" data-color="${esc(a.color)}">${a.type === 'poupanca' ? icons.piggy : icons.bank}</span>
       <span class="main">
         <div class="title">${esc(a.name)}</div>
-        <div class="subtitle"><span class="tag ${a.type === 'poupanca' ? 'poupanca' : ''}">${ACCOUNT_TYPE[a.type]}</span>${inTotal(a) ? '' : ' <span class="muted small">· fora do saldo</span>'}</div>
+        <div class="subtitle"><span class="tag ${a.type === 'poupanca' ? 'poupanca' : ''}">${ACCOUNT_TYPE[a.type]}</span></div>
       </span>
-      <span class="amount ${a.balance < 0 ? 'neg' : ''}">${money(a.balance)}</span>
+      <span class="amount ${a.balance < 0 ? 'neg' : 'pos'}">${money(a.balance)}</span>
     </${tag}>`;
 }
 
@@ -775,17 +777,18 @@ function viewHome() {
   const p = budgetTotal ? Math.round((budgetSpent / budgetTotal) * 100) : 0;
 
   const budgetHtml = budgets.length
-    ? `<a class="card flush" href="#/orcamento">
+    ? `<a class="card flush home-budget" href="#/orcamento">
          <div class="budget-item">
-           <div class="row"><span class="main">${money(budgetSpent)} <span class="muted small">de ${money(budgetTotal)}</span></span>
-             <span class="small ${p > 100 ? 'neg' : 'muted'}">${p}%</span></div>
+           <div class="row"><span class="main">Total</span>${icons.right}</div>
+           <div class="budget-remaining">${budgetSpent > budgetTotal ? `Excedeu ${money(budgetSpent - budgetTotal)}` : `Resta ${money(budgetTotal - budgetSpent)}`}</div>
            <div class="progress ${barClass(p)}" data-pct="${p}"><div></div></div>
+           <div class="meta"><span>${money(budgetSpent)} de ${money(budgetTotal)}</span><span>${p}%</span></div>
          </div></a>`
     : `<div class="card">${emptyState(icons.target, 'Sem orçamento para este mês.', '<a class="btn" href="#/orcamento">Criar orçamento</a>')}</div>`;
 
   return {
     html: `
-      <header class="header">
+      <header class="header home-header">
         <div class="header-top">
           <div><div class="sub">Olá,</div><h1>${esc(D().name)}</h1></div>
           <button class="icon-btn" type="button" id="refresh" aria-label="Atualizar">${icons.refresh}</button>
@@ -794,21 +797,29 @@ function viewHome() {
           <div class="balance-label">Saldo em contas ${icons.right}</div>
           <div class="balance-big">${money(total)}</div>
         </button>
+        <div class="home-summary">
+          <a href="#/transacoes"><span class="icon-circle green">${icons.up}</span><div><div class="label">Receitas</div><div class="value pos">${money(inc)}</div></div></a>
+          <a href="#/transacoes"><span class="icon-circle red">${icons.down}</span><div><div class="label">Despesas</div><div class="value neg">${money(exp)}</div></div></a>
+        </div>
       </header>
       <div class="content">
         <section class="section">
-          <div class="section-title">Balanço do mês <a href="#/transacoes" id="see-month">Ver</a></div>
-          <a class="card flush month-card" href="#/transacoes">
-            <div class="summary three">
-              <div><div class="label">Receitas</div><div class="value pos">${money(inc)}</div></div>
-              <div><div class="label">Despesas</div><div class="value neg">${money(exp)}</div></div>
-              <div><div class="label">Balanço</div><div class="value ${balance < 0 ? 'neg' : 'pos'}">${money(balance)}</div></div>
-            </div>
-          </a>
+          <div class="section-title">Planejamento mensal <a href="#/orcamento">Ver</a></div>
+          ${budgetHtml}
         </section>
         <section class="section">
-          <div class="section-title">Orçamento do mês <a href="#/orcamento">Ver</a></div>
-          ${budgetHtml}
+          <div class="section-title">Balanço mensal <a href="#/transacoes" id="see-month">Ver</a></div>
+          <a class="card month-card" href="#/transacoes">
+            <div class="balance-chart" aria-hidden="true">
+              <div class="balance-bar income" data-pct="${inc ? Math.max(5, inc / Math.max(inc, exp) * 100) : 0}"></div>
+              <div class="balance-bar expense" data-pct="${exp ? Math.max(5, exp / Math.max(inc, exp) * 100) : 0}"></div>
+            </div>
+            <div class="balance-rows">
+              <div><span>Receitas</span><span class="pos">${money(inc)}</span></div>
+              <div><span>Despesas</span><span class="neg">${money(exp)}</span></div>
+              <div class="balance-total"><span>Balanço</span><span class="${balance < 0 ? 'neg' : ''}">${money(balance)}</span></div>
+            </div>
+          </a>
         </section>
       </div>`,
     bind(root) {
@@ -845,7 +856,7 @@ function viewTransactions() {
   const balance = inc - exp;
   return {
     html: `
-      ${header('Lançamentos', { month: true })}
+      ${header('Transações', { month: true })}
       <div class="content">
         <div class="summary three section">
           <div class="card"><div class="label">Receitas</div><div class="value pos">${money(inc)}</div></div>
@@ -907,8 +918,8 @@ function openTxForm({ type = 'despesa', tx = null } = {}) {
         ${Object.entries(TYPE_LABEL).map(([k, l]) => `<button type="button" data-type="${k}">${l}</button>`).join('')}
       </div>
       <div class="amount-field">
-        <div class="label">Valor</div>
-        <input class="amount-input" id="tx-amount" inputmode="numeric" autocomplete="off" aria-label="Valor" value="0,00">
+        <div class="label" id="tx-value-label">Valor</div>
+        <div class="amount-entry"><span>R$</span><input class="amount-input" id="tx-amount" inputmode="numeric" autocomplete="off" aria-label="Valor" value="0,00"></div>
       </div>
     </div>
     <form id="tx-form" novalidate>
@@ -944,6 +955,7 @@ function openTxForm({ type = 'despesa', tx = null } = {}) {
       </div>
     </form>`);
 
+  sheet.classList.add('transaction-sheet');
   const amount = bindMoneyInput(sheet.querySelector('#tx-amount'));
   if (tx) amount.cents = tx.amount;
   const dateInput = sheet.querySelector('#tx-date');
@@ -991,6 +1003,8 @@ function openTxForm({ type = 'despesa', tx = null } = {}) {
       t = 'despesa';
     }
     current = t;
+    sheet.dataset.tone = t;
+    sheet.querySelector('#tx-value-label').textContent = `Valor ${t === 'receita' ? 'da receita' : t === 'despesa' ? 'da despesa' : 'da transferência'}`;
     sheet.querySelector('#tx-head').className = `sheet-head ${t}`;
     sheet.querySelectorAll('[data-type]').forEach((b) => b.classList.toggle('active', b.dataset.type === t));
     const isTransfer = t === 'transferencia';
@@ -1082,13 +1096,12 @@ function viewInvest() {
   inv.coupleOps.publishMine(couple, S.profile, D().name, computed);
   const storedAt = S.couple.data.people?.[S.profile]?.updated_at;
   if (storedAt) couple.people[S.profile].updated_at = storedAt;
-  const { people, rows, plan, metaTotal, yearPlan } = inv.buildSeries(couple, cur, horizon, vy);
+  const { people, rows, plan } = inv.buildSeries(couple, cur, horizon, vy);
   const firstYear = rows.length ? Number(rows[0].ym.slice(0, 4)) : Number(year);
   const yearRows = rows.filter((r) => r.ym.startsWith(vy));
 
   const total = people.reduce((s, p) => s + latestBalance(p, cur), 0);
   const eoyRow = rows.find((r) => r.ym === eoy);
-  const diff = eoyRow && eoyRow.planned != null ? eoyRow.final - eoyRow.planned : null;
   const hasSavings = D().accounts.some((a) => a.type === 'poupanca');
   const settingsBtn = `<button class="icon-btn" type="button" id="plan-settings" aria-label="Configurar plano">${icons.gear}</button>`;
 
@@ -1193,11 +1206,9 @@ function viewInvest() {
           <div class="section-title">Fim de ${esc(vy)}</div>
           <div class="year-cards">
             <div class="card"><div class="label">Meta (planejado)</div>
-              <div class="value">${eoyRow?.planned != null ? money(eoyRow.planned) : '—'}</div>
-              <div class="diff muted">Metas de ${esc(vy)}: ${money(yearPlan.metaSum)} · juros ${pct(yearPlan.rateAvg)} a.m. (média)</div></div>
-            <div class="card"><div class="label">${vy < year ? 'Executado' : `Projeção (médias de ${esc(year)})`}</div>
-              <div class="value ${vy < year ? '' : 'proj'}">${eoyRow ? money(eoyRow.final) : '—'}</div>
-              ${diff != null ? `<div class="diff ${diff >= 0 ? 'pos' : 'neg'}">${diff >= 0 ? 'Acima' : 'Abaixo'} da meta: ${money(Math.abs(diff))}</div>` : ''}</div>
+              <div class="value">${eoyRow?.planned != null ? money(eoyRow.planned) : '—'}</div></div>
+            <div class="card"><div class="label">${vy < year ? 'Executado' : 'Projeção'}</div>
+              <div class="value ${vy < year ? '' : 'proj'}">${eoyRow ? money(eoyRow.final) : '—'}</div></div>
           </div>
         </section>
 
@@ -1218,20 +1229,6 @@ function viewInvest() {
           </div>
         </section>
 
-        <section class="section">
-          <details class="card">
-            <summary class="small muted">Como o app calcula?</summary>
-            <ul class="steps small muted">
-              <li><b>Aporte:</b> transferência de conta corrente para poupança, ou receita lançada na poupança.</li>
-              <li><b>Retirada:</b> transferência da poupança para corrente, ou despesa paga pela poupança.</li>
-              <li><b>Rendimento:</b> receita na poupança com a categoria <b>Rendimentos</b>. Juros (%) = rendimento ÷ valor inicial do mês.</li>
-              <li><b>Projeção:</b> inicial × (1 + juros médio) + guardado médio (aportes − retiradas), com as médias dos meses já fechados do ano corrente. Em janeiro, sem mês fechado no ano, usa os últimos 12 meses.</li>
-              <li><b>Planejado:</b> para cada pessoa, planejado do mês anterior × (1 + meta de juros dela no mês) + meta de aporte dela no mês. O total é a soma dos dois.</li>
-              <li><b>Metas mês a mês:</b> toque no card de cada pessoa para definir, para cada mês, quanto guardar (R$) e a meta de juros (%). Um mês sem meta própria usa a do último mês definido antes dele.</li>
-              <li>Os dois veem esta tela igual, mas só esses totais mensais: os lançamentos de cada um continuam privados.</li>
-            </ul>
-          </details>
-        </section>
       </div>`,
     bind(root) {
       root.querySelector('#plan-settings').addEventListener('click', () => openPlanSettings(plan));      root.querySelectorAll('[data-person]').forEach((b) => b.addEventListener('click', () =>
@@ -1342,6 +1339,8 @@ function openMetaForm(person, year) {
     return [ym, f];
   }));
   const all = bindMoneyInput(sheet.querySelector('#meta-all'));
+  sheet.querySelectorAll('[inputmode="decimal"]').forEach(input =>
+    bindNumericKeypad(input, { unit: '%', decimals: 4, allowNegative: true }));
   sheet.querySelector('#meta-fill').addEventListener('click', () => { for (const f of Object.values(inputs)) f.cents = all.cents; });
   sheet.querySelector('#rate-fill').addEventListener('click', () => {
     const v = val(sheet, '#rate-all');
@@ -1816,7 +1815,7 @@ function openAccountForm(account = null) {
         </div></div>
       <div class="field"><label for="acc-initial">Saldo inicial (R$)</label>
         <input class="input" id="acc-initial" inputmode="text" autocomplete="off" value="0,00">
-        <div class="note">Digite "-" para saldo negativo. Para poupança, use o saldo do dia 1º deste mês.</div></div>
+        <div class="note">Use + / − no teclado para saldo negativo. Para poupança, use o saldo do dia 1º deste mês.</div></div>
       <div class="field"><span class="label">Cor</span>${colorPicker(color)}</div>
       <label class="check toggle field">
         <input type="checkbox" id="acc-total" ${account?.include_in_total === false ? '' : 'checked'}>

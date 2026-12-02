@@ -1,3 +1,5 @@
+import { bindNumericKeypad } from './keypad.js';
+
 // Escapa texto para uso seguro dentro de HTML (evita XSS).
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export function esc(value) {
@@ -27,7 +29,7 @@ const num = new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 2, maximumFr
 export const money = (cents) => brl.format((Number(cents) || 0) / 100);
 export const formatCents = (cents) => num.format((Number(cents) || 0) / 100);
 
-// Máscara estilo app de banco: os dígitos digitados preenchem a partir dos centavos.
+// Mantém os valores em centavos e usa o teclado do app para editar.
 export function bindMoneyInput(input, { allowNegative = false } = {}) {
   let negative = false;
   const read = () => {
@@ -41,9 +43,7 @@ export function bindMoneyInput(input, { allowNegative = false } = {}) {
     if (allowNegative) negative = input.value.includes('-');
     render(read());
   });
-  input.addEventListener('focus', () => {
-    requestAnimationFrame(() => input.setSelectionRange(input.value.length, input.value.length));
-  });
+  bindNumericKeypad(input, { allowNegative });
   return {
     get cents() { return (negative ? -1 : 1) * read(); },
     set cents(v) { negative = allowNegative && v < 0; render(Math.abs(Math.round(v))); },
