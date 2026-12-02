@@ -133,6 +133,7 @@ function enableSwipeToClose(sheet, backdrop) {
 }
 
 export function closeSheet() {
+  closePicker();
   closeKeypad();
   if (!current) return;
   const { backdrop, sheet, onClose } = current;
@@ -145,6 +146,80 @@ export function closeSheet() {
 }
 
 window.addEventListener('hashchange', () => closeSheet());
+
+// Seleção sobre o formulário: mantém todos os campos e o ponto de rolagem.
+let picker = null;
+function closePicker({ restoreFocus = false } = {}) {
+  if (!picker) return;
+  const { root, trigger, inertElements, overflow, onKey, unfit } = picker;
+  picker = null;
+  unfit();
+  document.removeEventListener('keydown', onKey, true);
+  if (root.contains(document.activeElement)) document.activeElement.blur();
+  root.remove();
+  inertElements.forEach(([el, wasInert]) => { el.inert = wasInert; });
+  document.body.style.overflow = overflow;
+  trigger.setAttribute('aria-expanded', 'false');
+  if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
+}
+
+export function openPicker({ title, options, selected, trigger, onSelect }) {
+  closePicker();
+  closeKeypad();
+  const root = document.createElement('div');
+  root.className = 'picker-root';
+  root.innerHTML = `
+    <div class="picker-backdrop"></div>
+    <section class="sheet picker-sheet" role="dialog" aria-modal="true" aria-labelledby="picker-title">
+      <div class="sheet-handle"></div>
+      <div class="picker-heading"><h2 id="picker-title">${esc(title)}</h2><button type="button" class="icon-btn picker-close" aria-label="Fechar seleção">×</button></div>
+      <input class="input picker-search" type="search" placeholder="Buscar" aria-label="Buscar na lista" autocomplete="off">
+      <div class="picker-options"></div>
+      <div class="picker-empty muted hidden" role="status">Nenhum resultado encontrado.</div>
+    </section>`;
+  const list = root.querySelector('.picker-options');
+  const normalize = text => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('pt-BR');
+  const render = () => {
+    const query = normalize(root.querySelector('.picker-search').value.trim());
+    const filtered = options.filter(option => normalize(option.label).includes(query));
+    list.innerHTML = filtered.map(option => `
+      <button type="button" class="list-item picker-option" data-option="${esc(option.id)}" aria-pressed="${option.id === selected}">
+        <span class="icon-circle" data-color="${esc(option.color)}">${option.icon}</span>
+        <span class="main"><span class="title">${esc(option.label)}</span>${option.subtitle ? `<span class="subtitle">${esc(option.subtitle)}</span>` : ''}</span>
+        <span class="picker-check" aria-hidden="true">${option.id === selected ? '✓' : ''}</span>
+      </button>`).join('');
+    applyStyles(list);
+    root.querySelector('.picker-empty').classList.toggle('hidden', filtered.length > 0);
+    list.querySelectorAll('[data-option]').forEach(button => button.addEventListener('click', () => {
+      const id = button.dataset.option;
+      closePicker({ restoreFocus: true });
+      onSelect(id);
+    }));
+  };
+  const onKey = event => {
+    if (event.key === 'Escape') {
+      event.preventDefault(); event.stopPropagation(); closePicker({ restoreFocus: true });
+    } else if (event.key === 'Tab') {
+      const elements = [...root.querySelectorAll('button, input')];
+      const index = elements.indexOf(document.activeElement);
+      event.preventDefault();
+      elements[(index + (event.shiftKey ? -1 : 1) + elements.length) % elements.length].focus();
+    }
+  };
+  const inertElements = ['app', 'sheet-root'].map(id => document.getElementById(id)).filter(Boolean).map(el => [el, el.inert]);
+  const overflow = document.body.style.overflow;
+  document.body.append(root);
+  picker = { root, trigger, inertElements, overflow, onKey, unfit: fitAboveKeyboard(root.querySelector('.picker-sheet')) };
+  inertElements.forEach(([el]) => { el.inert = true; });
+  document.body.style.overflow = 'hidden';
+  trigger.setAttribute('aria-expanded', 'true');
+  root.querySelector('.picker-search').addEventListener('input', render);
+  root.querySelector('.picker-backdrop').addEventListener('click', () => closePicker({ restoreFocus: true }));
+  root.querySelector('.picker-close').addEventListener('click', () => closePicker({ restoreFocus: true }));
+  document.addEventListener('keydown', onKey, true);
+  render();
+  (root.querySelector('[aria-pressed="true"]') || root.querySelector('.picker-close')).focus({ preventScroll: true });
+}
 
 export function confirmSheet({ title, message, confirmText = 'Confirmar', danger = false }) {
   return new Promise((resolve) => {

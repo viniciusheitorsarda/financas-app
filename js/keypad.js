@@ -19,6 +19,7 @@ export function closeKeypad({ restoreFocus = false } = {}) {
 }
 
 export function bindNumericKeypad(input, { unit = 'R$', decimals = 2, allowNegative = false } = {}) {
+  const currency = unit === 'R$';
   input.readOnly = true;
   input.inputMode = 'none';
   input.setAttribute('aria-haspopup', 'dialog');
@@ -36,6 +37,10 @@ export function bindNumericKeypad(input, { unit = 'R$', decimals = 2, allowNegat
     root.innerHTML = `
       <div class="keypad-backdrop"></div>
       <section class="keypad" role="dialog" aria-modal="true" aria-labelledby="keypad-title">
+        <div class="keypad-context hidden" id="keypad-context">
+          <div class="keypad-context-caption"></div>
+          <div class="keypad-context-name"></div>
+        </div>
         <div class="keypad-display">
           <div><div id="keypad-title" class="label"></div><span class="keypad-unit"></span></div>
           <div class="keypad-numbers"><div class="keypad-expression"></div><output aria-live="polite"></output></div>
@@ -44,20 +49,28 @@ export function bindNumericKeypad(input, { unit = 'R$', decimals = 2, allowNegat
         <div class="keypad-tools"><button type="button" data-key="clear">Limpar</button>
           ${allowNegative ? '<button type="button" data-key="sign" aria-label="Trocar sinal">+ / −</button>' : ''}</div>
         <div class="keypad-grid">
-          ${[['7','7'],['8','8'],['9','9'],['+','+'],['4','4'],['5','5'],['6','6'],['-','−'],['1','1'],['2','2'],['3','3'],['*','×'],[',',','],['0','0'],['=','='],['/','÷']].map(([key, text]) =>
+          ${[['7','7'],['8','8'],['9','9'],['+','+'],['4','4'],['5','5'],['6','6'],['-','−'],['1','1'],['2','2'],['3','3'],['*','×'],[currency ? '00' : ',', currency ? '00' : ','],['0','0'],['=','='],['/','÷']].map(([key, text]) =>
             `<button type="button" data-key="${key}" aria-label="${({'+':'Somar','-':'Subtrair','*':'Multiplicar','/':'Dividir','=':'Calcular',',':'Vírgula decimal'})[key] || text}">${text}</button>`).join('')}
         </div>
         <div class="keypad-error" role="alert"></div>
         <div class="keypad-actions"><button type="button" class="btn" data-key="cancel">Cancelar</button><button type="button" class="btn" data-key="done">Pronto</button></div>
       </section>`;
     root.querySelector('#keypad-title').textContent = label;
-    root.querySelector('.keypad-unit').textContent = unit;
+    if (input.dataset.keypadContext) {
+      root.querySelector('.keypad-context').classList.remove('hidden');
+      root.querySelector('.keypad-context-name').textContent = input.dataset.keypadContext;
+      root.querySelector('.keypad-context-caption').textContent = input.dataset.keypadCaption || '';
+      root.querySelector('.keypad').setAttribute('aria-describedby', 'keypad-context');
+    }
+    root.querySelector('.keypad-unit').textContent = currency ? '' : unit;
     const display = root.querySelector('output');
     const error = root.querySelector('.keypad-error');
-    const format = (value) => Number(value).toLocaleString('pt-BR', { maximumFractionDigits: 8 });
+    const format = (value) => Number(value).toLocaleString('pt-BR', currency
+      ? { style: 'currency', currency: 'BRL' } : { maximumFractionDigits: 8 });
     const render = () => {
       const [integer, fraction] = entry.split('.');
-      display.textContent = `${integer === '-0' ? '-0' : format(integer)}${fraction !== undefined ? ',' + fraction : ''}`;
+      display.textContent = currency ? format(entry)
+        : `${integer === '-0' ? '-0' : format(integer)}${fraction !== undefined ? ',' + fraction : ''}`;
       root.querySelector('.keypad-expression').textContent = operator ? `${format(stored)} ${({ '*': '×', '/': '÷', '-': '−' })[operator] || operator}` : '';
     };
     const calculate = () => {
@@ -66,7 +79,7 @@ export function bindNumericKeypad(input, { unit = 'R$', decimals = 2, allowNegat
       if (operator === '/' && n === 0) { error.textContent = 'Não é possível dividir por zero.'; return false; }
       const result = operator === '+' ? stored + n : operator === '-' ? stored - n : operator === '*' ? stored * n : stored / n;
       if (!Number.isFinite(result) || Math.abs(result) > 99999999999.99) { error.textContent = 'O valor é muito alto.'; return false; }
-      entry = String(Number(result.toFixed(8)));
+      entry = String(Number(result.toFixed(currency ? 2 : 8)));
       stored = operator = null;
       replace = true;
       return true;
@@ -74,16 +87,24 @@ export function bindNumericKeypad(input, { unit = 'R$', decimals = 2, allowNegat
     const press = (key) => {
       error.textContent = '';
       if (key === 'cancel') { closeKeypad({ restoreFocus: true }); return; }
-      if (/^\d$/.test(key)) {
+      if (/^\d$/.test(key) || (currency && key === '00')) {
         if (replace) { entry = '0'; replace = false; }
-        const next = entry === '0' ? key : entry === '-0' ? '-' + key : entry + key;
-        if ((next.split('.')[1]?.length || 0) <= decimals && Math.abs(Number(next)) <= 99999999999.99) entry = next;
-      } else if (key === ',') {
+        if (currency) {
+          // 1 → R$ 0,01; 12 → R$ 0,12; 123 → R$ 1,23.
+          const cents = Math.round(Math.abs(Number(entry)) * 100) * (key === '00' ? 100 : 10) + Number(key);
+          if (cents <= 9999999999999) entry = (entry.startsWith('-') ? '-' : '') + (cents / 100).toFixed(2);
+        } else {
+          const next = entry === '0' ? key : entry === '-0' ? '-' + key : entry + key;
+          if ((next.split('.')[1]?.length || 0) <= decimals && Math.abs(Number(next)) <= 99999999999.99) entry = next;
+        }
+      } else if (key === ',' && !currency) {
         if (replace) entry = '0';
         replace = false;
         if (!entry.includes('.')) entry += '.';
       } else if (key === 'backspace') {
-        entry = entry.slice(0, -1);
+        entry = currency
+          ? (entry.startsWith('-') ? '-' : '') + (Math.trunc(Math.round(Math.abs(Number(entry)) * 100) / 10) / 100).toFixed(2)
+          : entry.slice(0, -1);
         if (!entry || entry === '-') entry = '0';
         replace = false;
       } else if (key === 'clear') {

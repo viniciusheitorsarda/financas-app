@@ -2,7 +2,7 @@
 //   Juros (%)      = rendimento do mês ÷ valor inicial do mês
 //   Valor final    = inicial + aporte − retirada + rendimento  (= inicial do mês seguinte)
 //   Projeção       = inicial × (1 + juros médio) + aporte médio − retirada média,
-//                    com as médias dos meses JÁ FECHADOS DO ANO CORRENTE
+//                    com as médias dos últimos 12 meses fechados, a partir do próximo mês
 //   Planejado      = soma, por pessoa, de: planejado anterior × (1 + meta de juros do mês) + meta de aporte do mês
 // Cada pessoa define, mês a mês, a meta de aporte (R$) e a meta de juros (%). Um mês sem
 // valor próprio usa o último mês definido antes dele.
@@ -144,9 +144,9 @@ export const coupleOps = {
 // ---------------------------------------------------------------------
 const mean = (xs) => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : 0);
 
-// viewYear: ano mostrado nos cards de "Fim de ano" (as médias da projeção são sempre do ano corrente).
+// viewYear só seleciona o ano exibido; a janela das médias termina antes de currentYm.
 export function buildSeries(couple, currentYm, horizonYm, viewYear = currentYm.slice(0, 4)) {
-  const year = currentYm.slice(0, 4);
+  const averageStart = shiftMonth(currentYm, -12);
   const people = Object.entries(couple.people || {})
     .map(([id, p]) => ({
       id, name: p.name, meta: p.meta || 0, metas: p.metas || {}, rates: p.rates || {}, months: p.months || {}, updated_at: p.updated_at,
@@ -156,18 +156,17 @@ export function buildSeries(couple, currentYm, horizonYm, viewYear = currentYm.s
   for (const p of people) {
     const keys = Object.keys(p.months).sort();
     p.first = keys[0] || null;
-    // Médias do ANO CORRENTE (meses já fechados). Em janeiro, sem mês fechado no ano,
-    // usa os últimos 12 meses fechados para a projeção não ficar zerada.
-    const closed = keys.filter((ym) => ym < currentYm);
-    let base = closed.filter((ym) => ym.startsWith(year));
-    p.avgFromYear = base.length > 0;
-    if (!base.length) base = closed.slice(-12);
+    // Usa apenas registros dentro dos últimos 12 meses fechados. Lacunas no
+    // histórico não são tratadas como zero nem preenchidas com meses mais antigos.
+    const base = keys.filter((ym) => ym >= averageStart && ym < currentYm);
     const done = base.map((ym) => p.months[ym]);
     p.avg = {
       aporte: Math.round(mean(done.map((m) => m.aporte))),
-      retirada: Math.round(mean(done.map((m) => m.retirada))),
+      guardado: Math.round(mean(done.map((m) => m.aporte - m.retirada))),
       juros: mean(done.filter((m) => m.inicial > 0).map((m) => m.rendimento / m.inicial)),
     };
+    // Arredonda a média líquida uma única vez; os fluxos devem somar esse valor.
+    p.avg.retirada = p.avg.aporte - p.avg.guardado;
     p.executedCount = done.length;
   }
 
@@ -192,20 +191,18 @@ export function buildSeries(couple, currentYm, horizonYm, viewYear = currentYm.s
       if (!p.first || ym < p.first) { row.cells.push(null); continue; }
       const m = p.months[ym];
       let cell;
-      if (ym < currentYm) {
+      if (ym <= currentYm) {
         cell = m
           ? { inicial: m.inicial, aporte: m.aporte, retirada: m.retirada, rendimento: m.rendimento, projected: false, manual: !!m.manual }
           : { inicial: prevFinal[p.id] ?? 0, aporte: 0, retirada: 0, rendimento: 0, projected: false, missing: true };
       } else {
-        const inicial = ym === currentYm && m ? m.inicial : (prevFinal[p.id] ?? m?.inicial ?? 0);
+        const inicial = prevFinal[p.id] ?? m?.inicial ?? 0;
         cell = {
           inicial,
           aporte: p.avg.aporte,
           retirada: p.avg.retirada,
           rendimento: Math.round(inicial * p.avg.juros),
           projected: true,
-          inicialKnown: ym === currentYm && !!m,
-          partial: ym === currentYm ? m || null : null,
         };
       }
       cell.final = cell.inicial + cell.aporte - cell.retirada + cell.rendimento;

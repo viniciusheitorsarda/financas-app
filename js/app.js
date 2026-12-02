@@ -7,7 +7,7 @@ import { github, parseRepo } from './github.js';
 import { deriveKey, deriveRawKey, importRawKey, sealText, openText, ITERATIONS } from './crypto.js';
 import { local } from './store.js';
 import { icons } from './icons.js';
-import { toast, openSheet, closeSheet, confirmSheet, busy } from './ui.js';
+import { toast, openSheet, closeSheet, openPicker, confirmSheet, busy } from './ui.js';
 import { bindNumericKeypad } from './keypad.js';
 import {
   esc, applyStyles, money, bindMoneyInput, today, yesterday, currentMonth, shiftMonth,
@@ -30,7 +30,6 @@ const state = {
   investYear: null, // ano visto em Investimentos (null = ano corrente)
   txFilter: 'todos',
   catTab: 'despesa',
-  lastAccount: null,
   syncedAt: 0,
 };
 
@@ -894,7 +893,16 @@ function openNewMenu() {
 const defaultDate = (type) => (type === 'despesa' ? yesterday() : today());
 
 function openTxForm({ type = 'despesa', tx = null } = {}) {
-  const accounts = q.accounts();
+  const accountUsage = new Map();
+  const categoryUsage = new Map();
+  for (const t of D().transactions) {
+    for (const id of new Set([t.account_id, t.to_account_id].filter(Boolean))) {
+      accountUsage.set(id, (accountUsage.get(id) || 0) + 1);
+    }
+    if (t.category_id) categoryUsage.set(t.category_id, (categoryUsage.get(t.category_id) || 0) + 1);
+  }
+  const byUsage = usage => (a, b) => (usage.get(b.id) || 0) - (usage.get(a.id) || 0) || a.name.localeCompare(b.name, 'pt-BR');
+  const accounts = q.accounts().sort(byUsage(accountUsage));
   if (!accounts.length) {
     closeSheet();
     toast('Crie uma conta primeiro.');
@@ -904,12 +912,9 @@ function openTxForm({ type = 'despesa', tx = null } = {}) {
   let current = tx ? tx.type : type;
   let dateTouched = Boolean(tx);
   let selectedCat = tx?.category_id || null;
-  const fromId = tx?.account_id || (q.account(state.lastAccount) ? state.lastAccount : accounts[0].id);
+  const selectedCats = new Map(tx?.category_id ? [[tx.type, tx.category_id]] : []);
+  const fromId = tx?.account_id || accounts[0].id;
   const toId = tx?.to_account_id || accounts.find((a) => a.id !== fromId)?.id || '';
-
-  const accountOptions = (selected) => accounts
-    .map((a) => `<option value="${esc(a.id)}" ${a.id === selected ? 'selected' : ''}>${esc(a.name)} (${ACCOUNT_TYPE[a.type]})</option>`)
-    .join('');
 
   const sheet = openSheet(`
     <div class="sheet-head" id="tx-head">
@@ -925,7 +930,7 @@ function openTxForm({ type = 'despesa', tx = null } = {}) {
     <form id="tx-form" novalidate>
       <div class="field" id="tx-cat-field">
         <label for="tx-cat">Categoria</label>
-        <select id="tx-cat"></select>
+        <button type="button" class="picker-trigger" id="tx-cat" aria-haspopup="dialog" aria-expanded="false"></button>
         <div class="note hidden" id="tx-hint">Conta poupança: use <b>Rendimentos</b> para juros. Outras categorias contam como aporte.</div>
       </div>
       <div class="field">
@@ -942,11 +947,11 @@ function openTxForm({ type = 'despesa', tx = null } = {}) {
       </div>
       <div class="field">
         <label for="tx-account" id="tx-account-label">Conta</label>
-        <select id="tx-account">${accountOptions(fromId)}</select>
+        <button type="button" class="picker-trigger" id="tx-account" aria-haspopup="dialog" aria-expanded="false"></button>
       </div>
       <div class="field" id="tx-to-field">
         <label for="tx-to">Para a conta</label>
-        <select id="tx-to">${accountOptions(toId)}</select>
+        <button type="button" class="picker-trigger" id="tx-to" aria-haspopup="dialog" aria-expanded="false"></button>
       </div>
       <div class="form-error" id="tx-error"></div>
       <div class="btn-row">
@@ -962,6 +967,21 @@ function openTxForm({ type = 'despesa', tx = null } = {}) {
   dateInput.value = tx?.date || defaultDate(current);
   const errorEl = sheet.querySelector('#tx-error');
   const accountSel = sheet.querySelector('#tx-account');
+  const toSel = sheet.querySelector('#tx-to');
+  const optionForAccount = a => ({ id: a.id, label: a.name, subtitle: ACCOUNT_TYPE[a.type], color: a.color, icon: a.type === 'poupanca' ? icons.piggy : icons.bank });
+  const renderChoice = (button, option, emptyLabel) => {
+    button.value = option?.id || '';
+    button.innerHTML = option
+      ? `<span class="picker-choice" data-color="${esc(option.color)}"><span class="icon-circle sm" data-color="${esc(option.color)}">${option.icon}</span><span>${esc(option.label)}</span></span>${icons.right}`
+      : `<span class="muted">${esc(emptyLabel)}</span>${icons.right}`;
+    applyStyles(button);
+  };
+  const renderAccount = (button, id) => {
+    const account = accounts.find(a => a.id === id);
+    renderChoice(button, account && optionForAccount(account), 'Escolha a conta');
+  };
+  renderAccount(accountSel, fromId);
+  renderAccount(toSel, toId);
 
   const syncDateChips = () => {
     sheet.querySelector('[data-date="today"]').classList.toggle('active', dateInput.value === today());
@@ -978,23 +998,37 @@ function openTxForm({ type = 'despesa', tx = null } = {}) {
     const isSavings = q.account(accountSel.value)?.type === 'poupanca';
     sheet.querySelector('#tx-hint').classList.toggle('hidden', !(current === 'receita' && isSavings));
   };
-  accountSel.addEventListener('change', syncHint);
+  accountSel.addEventListener('click', () => openPicker({
+    title: current === 'transferencia' ? 'Conta de origem' : 'Selecionar conta',
+    options: accounts.map(optionForAccount), selected: accountSel.value, trigger: accountSel,
+    onSelect(id) {
+      renderAccount(accountSel, id);
+      if (toSel.value === id) renderAccount(toSel, accounts.find(a => a.id !== id)?.id);
+      syncHint();
+    },
+  }));
+  toSel.addEventListener('click', () => openPicker({
+    title: 'Conta de destino', options: accounts.filter(a => a.id !== accountSel.value).map(optionForAccount),
+    selected: toSel.value, trigger: toSel, onSelect: id => renderAccount(toSel, id),
+  }));
 
-  // Categorias em lista suspensa, da mais usada (por esta pessoa) para a menos usada.
-  const usage = new Map();
-  for (const t of D().transactions) if (t.category_id) usage.set(t.category_id, (usage.get(t.category_id) || 0) + 1);
+  // A frequência considera todo o histórico; a categoria respeita o tipo do lançamento.
   const catSel = sheet.querySelector('#tx-cat');
-  catSel.addEventListener('change', () => { selectedCat = catSel.value || null; });
+  const categories = () => D().categories.filter(c => c.kind === current).sort(byUsage(categoryUsage));
+  const optionForCategory = c => ({ id: c.id, label: c.name, color: c.color, icon: icons.tag });
   const renderCats = () => {
-    const cats = D().categories.filter((c) => c.kind === current)
-      .sort((a, b) => (usage.get(b.id) || 0) - (usage.get(a.id) || 0) || a.name.localeCompare(b.name));
-    if (selectedCat && !cats.some((c) => c.id === selectedCat)) selectedCat = null;
-    catSel.innerHTML = cats.length
-      ? `<option value="" ${selectedCat ? '' : 'selected'} disabled>Escolha a categoria</option>`
-        + cats.map((c) => `<option value="${esc(c.id)}" ${c.id === selectedCat ? 'selected' : ''}>${esc(c.name)}</option>`).join('')
-      : '<option value="">Nenhuma categoria (crie em Mais → Categorias)</option>';
+    const cats = categories();
+    const category = cats.find(c => c.id === selectedCats.get(current)) || cats[0];
+    selectedCat = category?.id || null;
+    selectedCats.set(current, selectedCat);
+    renderChoice(catSel, category && optionForCategory(category), 'Nenhuma categoria (crie em Mais → Categorias)');
     catSel.disabled = !cats.length;
   };
+  catSel.addEventListener('click', () => openPicker({
+    title: current === 'receita' ? 'Categoria da receita' : 'Categoria da despesa',
+    options: categories().map(optionForCategory), selected: selectedCat, trigger: catSel,
+    onSelect(id) { selectedCats.set(current, id); renderCats(); },
+  }));
 
   const setType = (t) => {
     if (t === 'transferencia' && accounts.length < 2) {
@@ -1049,7 +1083,6 @@ function openTxForm({ type = 'despesa', tx = null } = {}) {
       if (e instanceof PasswordChangedError) { handleSessionError(e); return; }
       throw e;
     }
-    state.lastAccount = accountId;
     state.syncedAt = Date.now();
     closeSheet();
     toast(tx ? 'Lançamento atualizado.' : `${TYPE_LABEL[current]} salva!`);
@@ -1084,7 +1117,7 @@ function latestBalance(p, cur) {
 function viewInvest() {
   if (!S.couple) return viewCoupleLocked();
   const cur = currentMonth();
-  const year = cur.slice(0, 4); // ano corrente (base das médias da projeção)
+  const year = cur.slice(0, 4);
   const vy = String(state.investYear || year); // ano escolhido para ver
   const eoy = `${vy}-12`;
   const ahead = shiftMonth(cur, 12);
@@ -1107,26 +1140,22 @@ function viewInvest() {
 
   // Mesmo card para todos (quem estiver olhando vê exatamente o mesmo e pode editar a meta de qualquer um).
   const personCard = (p) => {
-    const m = p.months[cur];
-    const saved = m ? m.aporte - m.retirada : 0;
-    const meta = inv.metaFor(p, cur);
-    const avgLabel = p.avgFromYear ? year : 'últ. 12 meses';
+    const meta = inv.yearMonths(vy).reduce((sum, ym) => sum + inv.metaFor(p, ym), 0);
+    const saved = Object.entries(p.months).filter(([ym]) => ym.startsWith(`${vy}-`) && ym <= cur)
+      .reduce((sum, [, m]) => sum + m.aporte - m.retirada, 0);
     return `
       <button class="card person-card" type="button" data-person="${esc(p.id)}">
         <div class="top">
           <span class="icon-circle sm">${icons.users}</span>
           <span class="main">${esc(p.name)}</span>
-          <span class="value">${money(latestBalance(p, cur))}</span>
+          <span class="person-total"><span class="label">Total investido atual</span><span class="value">${money(latestBalance(p, cur))}</span></span>
         </div>
         <div class="stats">
-          <div><div class="label">Meta de ${esc(monthShort(cur))}</div><div class="value">${meta ? money(meta) : '<span class="muted">Definir</span>'}
-            <span class="muted small">· ${pct(inv.rateFor(p, couple.plan, cur))} a.m.</span></div></div>
-          <div><div class="label">Guardado em ${esc(monthShort(cur))}</div><div class="value ${saved < 0 ? 'neg' : ''}">${money(saved)}</div></div>
-          <div><div class="label">Guardado médio (${esc(avgLabel)})</div><div class="value">${money(p.avg.aporte - p.avg.retirada)}</div></div>
-          <div><div class="label">Juros médio (${esc(avgLabel)})</div><div class="value">${pct(p.avg.juros)} <span class="muted small">a.m.</span></div></div>
+          <div><div class="label">Meta do ano</div><div class="value">${money(meta)}</div></div>
+          <div><div class="label">Guardado no ano</div><div class="value ${saved < 0 ? 'neg' : ''}">${money(saved)}</div></div>
+          <div><div class="label">Guardado médio (12 meses)</div><div class="value ${p.avg.guardado < 0 ? 'neg' : ''}">${money(p.avg.guardado)}</div></div>
+          <div><div class="label">Juros médio (12 meses)</div><div class="value">${pct(p.avg.juros)} <span class="muted small">a.m.</span></div></div>
         </div>
-        <div class="meta-row small muted">Toque para ver ou editar as metas mês a mês</div>
-        ${p.updated_at ? `<div class="meta-row small muted">Atualizado em ${esc(new Date(p.updated_at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }))}</div>` : ''}
       </button>`;
   };
   // Meses calculados automaticamente (pelas contas poupança do app) não podem ser editados à mão.
@@ -1136,23 +1165,21 @@ function viewInvest() {
   const cellVal = (c, k, isProj) => {
     if (!c) return '<td class="muted">—</td>';
     const v = k === 'juros' ? pct(c.juros) : money(c[k]);
-    const proj = c.projected && !(k === 'inicial' && c.inicialKnown);
+    const proj = c.projected;
     return `<td class="${proj && isProj ? 'proj' : ''}">${v}</td>`;
   };
 
   const monthHtml = (r) => {
-    const isProj = r.status !== 'executado';
+    const isProj = r.status === 'projecao';
     const tag = r.status === 'executado' ? '<span class="tag exec">Executado</span>'
       : r.status === 'atual' ? '<span class="tag atual">Mês atual</span>' : '<span class="tag proj">Projeção</span>';
     const d = r.planned != null ? r.final - r.planned : null;
     const lines = [['Inicial', 'inicial'], ['Aporte', 'aporte'], ['Retirada', 'retirada'], ['Rendimento', 'rendimento'], ['Juros', 'juros'], ['Final', 'final']];
     const totalCell = (k) => {
       if (k === 'juros') return `<td>${pct(r.inicial ? r.rendimento / r.inicial : 0)}</td>`;
-      const proj = isProj && !(k === 'inicial' && r.status === 'atual');
-      return `<td class="${proj ? 'proj' : ''}">${money(r[k])}</td>`;
+      return `<td class="${isProj ? 'proj' : ''}">${money(r[k])}</td>`;
     };
     const manualOf = people.filter((p, i) => r.cells[i]?.manual);
-    const partial = r.status === 'atual' ? people.map((p, i) => r.cells[i]?.partial).filter(Boolean) : [];
     return `
       <details class="month">
         <summary>
@@ -1177,10 +1204,6 @@ function viewInvest() {
             }).join('')}${people.length > 1 ? `<td>${money(r.meta)}</td>` : ''}</tr>
             <tr><td>Meta juros</td>${r.rates.map((rate) => `<td>${pct(rate)}</td>`).join('')}${people.length > 1 ? '<td></td>' : ''}</tr>
           </table>
-          ${partial.length ? `<div class="note">Realizado até agora em ${esc(monthShort(r.ym))}: ${people.map((p, i) => {
-            const m = r.cells[i]?.partial;
-            return m ? `${esc(firstName(p.name))} guardou ${money(m.aporte - m.retirada)} e rendeu ${money(m.rendimento)}` : '';
-          }).filter(Boolean).join('; ')}. A linha acima é a projeção do mês fechado.</div>` : ''}
           ${manualOf.map((p) => `<div class="month-actions">
             <button type="button" class="btn" data-edit-month="${r.ym}" data-who="${esc(p.id)}">Editar histórico de ${esc(firstName(p.name))}</button>
             <button type="button" class="btn btn-danger" data-del-month="${r.ym}" data-who="${esc(p.id)}">Excluir</button></div>`).join('')}
@@ -1205,10 +1228,10 @@ function viewInvest() {
         <section class="section">
           <div class="section-title">Fim de ${esc(vy)}</div>
           <div class="year-cards">
-            <div class="card"><div class="label">Meta (planejado)</div>
+            <div class="card"><div class="label">Meta</div>
               <div class="value">${eoyRow?.planned != null ? money(eoyRow.planned) : '—'}</div></div>
-            <div class="card"><div class="label">${vy < year ? 'Executado' : 'Projeção'}</div>
-              <div class="value ${vy < year ? '' : 'proj'}">${eoyRow ? money(eoyRow.final) : '—'}</div></div>
+            <div class="card"><div class="label">${vy < year ? 'Executado' : eoyRow?.status === 'atual' ? 'Realizado até agora' : 'Projeção'}</div>
+              <div class="value ${eoyRow?.status === 'projecao' ? 'proj' : ''}">${eoyRow ? money(eoyRow.final) : '—'}</div></div>
           </div>
         </section>
 
@@ -1222,7 +1245,6 @@ function viewInvest() {
 
         <section class="section">
           <div class="section-title">Mês a mês em ${esc(vy)} <button type="button" id="add-history">+ Histórico</button></div>
-          <div class="legend"><span>Valores em <span class="proj">azul</span> são projeção pela média do que foi executado em ${esc(year)}.</span></div>
           <div class="card flush">
             ${yearRows.length ? yearRows.map(monthHtml).join('')
               : emptyState(icons.chart, rows.length ? `Sem dados em ${vy}.` : 'Sem dados ainda. Crie uma conta poupança ou adicione o histórico.')}
@@ -1561,9 +1583,17 @@ function openBudgetForm({ budgets, budget = null, categoryId = null }) {
       </div>
     </form>`);
 
-  const amount = bindMoneyInput(sheet.querySelector('#b-amount'));
+  const amountInput = sheet.querySelector('#b-amount');
+  const categoryInput = sheet.querySelector('#b-cat');
+  const syncKeypadContext = () => {
+    amountInput.dataset.keypadContext = categoryInput.selectedOptions[0]?.textContent || 'Categoria';
+    amountInput.dataset.keypadCaption = `Orçamento · ${monthLabel(month)}`;
+  };
+  syncKeypadContext();
+  categoryInput.addEventListener('change', syncKeypadContext);
+  const amount = bindMoneyInput(amountInput);
   if (budget) amount.cents = budget.amount;
-  else sheet.querySelector('#b-amount').focus();
+  else amountInput.focus();
   onSubmit(sheet.querySelector('#budget-form'), sheet.querySelector('#b-error'), async (submitter) => {
     const cents = amount.cents;
     if (cents <= 0) fail('Informe um valor maior que zero.');
