@@ -52,6 +52,7 @@ export async function diagnoseLogin(context, action) {
           message += ' O arquivo casal.json também não pôde ser lido. Confira o repositório, a branch padrão e o acesso do token aos arquivos.';
         } else {
           checks.push('Leitura de casal.json: OK');
+          context.onMissingPersonal?.();
           message += ' O repositório e casal.json estão acessíveis, mas o arquivo pessoal não foi localizado na branch padrão. Verifique se a criação do perfil terminou e se o arquivo foi removido, renomeado ou salvo em outra pasta/branch.';
         }
       } catch (checkError) {

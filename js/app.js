@@ -313,6 +313,7 @@ function renderFirstSetup(ref, token) {
     </form>`);
   app.querySelector('#back').addEventListener('click', () => renderSetup({ repo: `${ref.owner}/${ref.repo}` }));
   const form = app.querySelector('#first-form');
+  const pending = {};
   onSubmit(form, app.querySelector('#first-error'), async () => {
     const name = cleanText(val(form, '#name'), 40) || fail('Informe seu nome.');
     const pw = val(form, '#pw1');
@@ -322,26 +323,50 @@ function renderFirstSetup(ref, token) {
     if (pw === cpw) fail('A senha pessoal precisa ser diferente da senha do casal.');
     const profile = slugify(name);
 
-    const cSalt = newSalt();
+    const cSalt = pending.coupleInfo?.salt || newSalt();
     const cRaw = await deriveRawKey(cpw, cSalt, ITERATIONS);
+    if (pending.coupleInfo && pending.coupleInfo.key !== cRaw) fail('Para concluir este cadastro, use a mesma senha do casal da primeira tentativa.');
+    pending.coupleInfo = { key: cRaw, salt: cSalt, iter: ITERATIONS };
     const couple = new Vault({ path: COUPLE_FILE, token, ref, key: await importRawKey(cRaw), salt: cSalt, iter: ITERATIONS });
-    await couple.create(inv.emptyCouple(profile, name));
     await createPersonal({
       ref, token, profile, name, pw,
-      coupleInfo: { key: cRaw, salt: cSalt, iter: ITERATIONS },
+      coupleInfo: pending.coupleInfo,
       remember: form.querySelector('#remember').checked,
+      pending,
+      register: async () => {
+        const existing = await github.getFile(token, ref, COUPLE_FILE);
+        if (existing.notFound) await couple.create(inv.emptyCouple(profile, name));
+        else {
+          await couple.accept(existing);
+          if (!couple.data.people?.[profile]) fail('O cadastro compartilhado mudou. Volte e conecte novamente.');
+        }
+      },
     });
     toast('Tudo pronto! Comece criando suas contas.');
   });
 }
 
-async function createPersonal({ ref, token, profile, name, pw, coupleInfo, remember }) {
-  const salt = newSalt();
+async function createPersonal({ ref, token, profile, name, pw, coupleInfo, remember, register, pending = {} }) {
+  if (pending.profile && (pending.profile !== profile || pending.name !== name)) {
+    fail('Para concluir a tentativa anterior, mantenha o mesmo nome de perfil.');
+  }
+  const salt = pending.salt || newSalt();
   const key = await deriveKey(pw, salt, ITERATIONS);
   const personal = new Vault({ path: personalFile(profile), token, ref, key, salt, iter: ITERATIONS });
   const data = emptyData(name);
   data.couple = coupleInfo;
-  await personal.create(data);
+  const existing = await github.getFile(token, ref, personal.path);
+  if (existing.notFound) {
+    // Guarda somente a identidade da tentativa, para retomar se a resposta se perder.
+    Object.assign(pending, { profile, name, salt });
+    await personal.create(data);
+  } else {
+    if (!pending.salt) fail('O arquivo deste perfil já existe. Volte e entre com a senha pessoal; nenhum dado foi substituído.');
+    await personal.accept(existing);
+    if (personal.data.couple?.key !== coupleInfo.key) fail('O arquivo pertence a outro cadastro. Volte e conecte novamente.');
+  }
+  // O perfil só fica disponível para login depois de seu arquivo existir no GitHub.
+  if (register) await register();
   await saveDevice({ owner: ref.owner, repo: ref.repo, profile, salt, iter: ITERATIONS }, token, key, remember);
   await finishOpen({ mode: 'github', ref, token, profile, personal });
   enterApp();
@@ -452,11 +477,16 @@ function renderProfilePassword(ref, token, ci, profile) {
       ${pwField('pw', 'Sua senha pessoal')}
       ${rememberCheckbox()}
       <div class="form-error" id="pp-error"></div>
+      <button class="btn btn-block hidden" type="button" id="complete-profile">Concluir cadastro incompleto</button>
       <button class="btn btn-primary btn-block" type="submit">Entrar</button>
       <button class="btn btn-ghost btn-block" type="button" id="back">Voltar</button>
     </form>`);
   app.querySelector('#back').addEventListener('click', () => renderChooseProfile(ref, token, ci));
   const form = app.querySelector('#pp-form');
+  const repair = app.querySelector('#complete-profile');
+  repair.addEventListener('click', () => renderCompleteProfile(ref, token, ci, profile));
+  form.addEventListener('submit', () => { repair.classList.add('hidden'); });
+  const loginContext = { ref, token, profile, name, onMissingPersonal: () => { repair.classList.remove('hidden'); } };
   onSubmit(form, app.querySelector('#pp-error'), async (_, step) => {
     step('Buscar o arquivo pessoal no GitHub');
     const res = await github.getFile(token, ref, personalFile(profile));
@@ -477,6 +507,41 @@ function renderProfilePassword(ref, token, ci, profile) {
     step('Abrir a sessão e os investimentos compartilhados');
     await finishOpen({ mode: 'github', ref, token, profile, personal });
     enterApp();
+  }, () => loginContext);
+}
+
+function renderCompleteProfile(ref, token, ci, profile) {
+  const name = ci.data.people[profile]?.name || profile;
+  app.innerHTML = authShell(icons.users, 'Concluir cadastro', name, `
+    <form class="card" id="complete-form" novalidate>
+      <p class="note">O nome está cadastrado, mas o arquivo pessoal não foi encontrado.
+        Esta opção cria os dados pessoais vazios para quem nunca conseguiu usar este perfil.
+        O perfil e o histórico compartilhado de investimentos serão mantidos.</p>
+      <p class="warn">Se você já salvou lançamentos neste perfil, recupere o arquivo original antes de continuar.
+        Esta opção não recupera lançamentos antigos.</p>
+      ${pwField('pw1', 'Defina sua senha pessoal', 'new-password')}
+      ${pwField('pw2', 'Repita sua senha pessoal', 'new-password')}
+      ${rememberCheckbox()}
+      <div class="form-error" id="complete-error"></div>
+      <button class="btn btn-primary btn-block" type="submit">Criar dados pessoais e entrar</button>
+      <button class="btn btn-ghost btn-block" type="button" id="back">Voltar</button>
+    </form>`);
+  app.querySelector('#back').addEventListener('click', () => renderProfilePassword(ref, token, ci, profile));
+  const form = app.querySelector('#complete-form');
+  const pending = {};
+  onSubmit(form, app.querySelector('#complete-error'), async (_, step) => {
+    step('Validar a nova senha pessoal');
+    const pw = val(form, '#pw1');
+    checkNewPassword(pw, val(form, '#pw2'), 'A senha pessoal');
+    if ((await deriveRawKey(pw, ci.salt, ci.iter)) === ci.raw) fail('A senha pessoal precisa ser diferente da senha do casal.');
+    step('Confirmar o cadastro compartilhado atual');
+    const couple = new Vault({ path: COUPLE_FILE, token, ref, key: await importRawKey(ci.raw), salt: ci.salt, iter: ci.iter });
+    await couple.reload();
+    if (!couple.data.people?.[profile]) fail('Este perfil foi removido. Volte e conecte novamente.');
+    step('Criar o arquivo pessoal e abrir a sessão');
+    await createPersonal({ ref, token, profile, name, pw,
+      coupleInfo: { key: ci.raw, salt: ci.salt, iter: ci.iter },
+      remember: form.querySelector('#remember').checked, pending });
   }, () => ({ ref, token, profile, name }));
 }
 
@@ -497,25 +562,32 @@ function renderNewProfile(ref, token, ci) {
     </form>`);
   app.querySelector('#back').addEventListener('click', () => renderChooseProfile(ref, token, ci));
   const form = app.querySelector('#np-form');
+  const pending = {};
   onSubmit(form, app.querySelector('#np-error'), async () => {
     const name = cleanText(val(form, '#name'), 40) || fail('Informe seu nome.');
     const pw = val(form, '#pw1');
     checkNewPassword(pw, val(form, '#pw2'), 'A senha pessoal');
     if ((await deriveRawKey(pw, ci.salt, ci.iter)) === ci.raw) fail('A senha pessoal precisa ser diferente da senha do casal.');
 
-    const taken = Object.keys(ci.data.people || {});
-    let profile = slugify(name, taken);
-    while (!(await github.getFile(token, ref, personalFile(profile))).notFound) {
+    const couple = new Vault({ path: COUPLE_FILE, token, ref, key: await importRawKey(ci.raw), salt: ci.salt, iter: ci.iter });
+    await couple.reload();
+    const taken = Object.keys(couple.data.people || {});
+    let profile = pending.profile || slugify(name, taken);
+    while (!pending.profile && !(await github.getFile(token, ref, personalFile(profile))).notFound) {
       taken.push(profile);
       profile = slugify(name, taken);
     }
-    const couple = new Vault({ path: COUPLE_FILE, token, ref, key: await importRawKey(ci.raw), salt: ci.salt, iter: ci.iter });
-    await couple.reload();
-    await couple.commit((c) => inv.coupleOps.addPerson(c, profile, name));
     await createPersonal({
       ref, token, profile, name, pw,
       coupleInfo: { key: ci.raw, salt: ci.salt, iter: ci.iter },
       remember: form.querySelector('#remember').checked,
+      pending,
+      register: async () => {
+        await couple.commit((c) => {
+          if (!c.people[profile]) inv.coupleOps.addPerson(c, profile, name);
+        });
+        await couple.flush();
+      },
     });
   });
 }
