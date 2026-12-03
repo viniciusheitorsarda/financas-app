@@ -235,8 +235,15 @@ export function buildSeries(couple, currentYm, horizonYm, viewYear = currentYm.s
     }
   }
   const planned = [...startOf];
+  const currentRow = rows.find((r) => r.ym === currentYm);
+  const hasCurrentBalances = currentRow?.cells.some(Boolean);
+  let anchoredToActual = false;
   for (const r of rows) {
     if (r.ym < planStart) continue;
+    if (!anchoredToActual && r.ym > currentYm && hasCurrentBalances) {
+      people.forEach((p, i) => { planned[i] = currentRow.cells[i]?.final ?? 0; });
+      anchoredToActual = true;
+    }
     const plannedInitial = planned.reduce((s, value) => s + value, 0);
     let plannedInterest = 0;
     let plannedContribution = 0;
