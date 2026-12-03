@@ -28,6 +28,7 @@ const LOCAL_COUPLE = 'test-couple';
 const state = {
   month: currentMonth(),
   investYear: null, // ano visto em Investimentos (null = ano corrente)
+  investPersonFilter: 'todos',
   txFilter: 'todos',
   catTab: 'despesa',
   syncedAt: 0,
@@ -1187,6 +1188,11 @@ function viewInvest() {
   const storedAt = S.couple.data.people?.[S.profile]?.updated_at;
   if (storedAt) couple.people[S.profile].updated_at = storedAt;
   const { people, rows, plan } = inv.buildSeries(couple, cur, horizon, vy);
+  if (state.investPersonFilter !== 'todos' && !people.some((p) => p.id === state.investPersonFilter)) {
+    state.investPersonFilter = 'todos';
+  }
+  const selectedPersonIndex = people.findIndex((p) => p.id === state.investPersonFilter);
+  const showTotal = state.investPersonFilter === 'todos';
   const firstYear = rows.length ? Number(rows[0].ym.slice(0, 4)) : Number(year);
   const yearRows = rows.filter((r) => r.ym.startsWith(vy));
 
@@ -1236,7 +1242,20 @@ function viewInvest() {
       if (k === 'juros') return `<td>${pct(r.inicial ? r.rendimento / r.inicial : 0)}</td>`;
       return `<td class="${isProj ? 'proj' : ''}">${money(r[k])}</td>`;
     };
-    const manualOf = people.filter((p, i) => r.cells[i]?.manual);
+    const manualOf = people.filter((p, i) =>
+      (showTotal || i === selectedPersonIndex) && r.cells[i]?.manual);
+    const header = showTotal ? 'Total' : firstName(people[selectedPersonIndex].name);
+    const metaCell = (c, meta) => {
+      if (!c || !meta) return '<td class="muted">—</td>';
+      if (r.status !== 'executado') return `<td>${money(meta)}</td>`;
+      const ok = c.aporte - c.retirada >= meta;
+      return `<td class="${ok ? 'pos' : 'neg'}">${ok ? '✓' : '✗'} ${money(meta)}</td>`;
+    };
+    const tableMetaCell = showTotal
+      ? r.status !== 'executado'
+        ? `<td>${money(r.meta)}</td>`
+        : `<td class="${r.aporte - r.retirada >= r.meta ? 'pos' : 'neg'}">${r.aporte - r.retirada >= r.meta ? '✓' : '✗'} ${money(r.meta)}</td>`
+      : metaCell(r.cells[selectedPersonIndex], r.metas[selectedPersonIndex]);
     return `
       <details class="month">
         <summary>
@@ -1249,17 +1268,10 @@ function viewInvest() {
         </summary>
         <div class="month-body">
           <table class="mt">
-            <tr><th></th>${people.map((p) => `<th>${esc(firstName(p.name))}</th>`).join('')}${people.length > 1 ? '<th>Total</th>' : ''}</tr>
-            ${lines.map(([label, k]) => `<tr class="${k === 'final' ? 'total' : ''}"><td>${label}</td>${r.cells.map((c) => cellVal(c, k, isProj)).join('')}${people.length > 1 ? totalCell(k) : ''}</tr>`).join('')}
-            <tr><td>Meta aporte</td>${people.map((p, i) => {
-              const c = r.cells[i];
-              const meta = r.metas[i];
-              if (!c || !meta) return '<td class="muted">—</td>';
-              if (r.status !== 'executado') return `<td>${money(meta)}</td>`;
-              const ok = c.aporte - c.retirada >= meta;
-              return `<td class="${ok ? 'pos' : 'neg'}">${ok ? '✓' : '✗'} ${money(meta)}</td>`;
-            }).join('')}${people.length > 1 ? `<td>${money(r.meta)}</td>` : ''}</tr>
-            <tr><td>Meta juros</td>${r.rates.map((rate) => `<td>${pct(rate)}</td>`).join('')}${people.length > 1 ? '<td></td>' : ''}</tr>
+            <tr><th></th><th>${esc(header)}</th></tr>
+            ${lines.map(([label, k]) => `<tr class="${k === 'final' ? 'total' : ''}"><td>${label}</td>${showTotal ? totalCell(k) : cellVal(r.cells[selectedPersonIndex], k, isProj)}</tr>`).join('')}
+            <tr><td>Meta aporte</td>${tableMetaCell}</tr>
+            <tr><td>Meta juros</td>${showTotal ? '<td class="muted">—</td>' : `<td>${pct(r.rates[selectedPersonIndex])}</td>`}</tr>
           </table>
           ${manualOf.map((p) => `<div class="month-actions">
             <button type="button" class="btn" data-edit-month="${r.ym}" data-who="${esc(p.id)}">Editar histórico de ${esc(firstName(p.name))}</button>
@@ -1302,6 +1314,13 @@ function viewInvest() {
 
         <section class="section">
           <div class="section-title">Mês a mês em ${esc(vy)} <button type="button" id="add-history">+ Histórico</button></div>
+          <div class="field invest-filter">
+            <label for="invest-person-filter">Filtrar por pessoa</label>
+            <select id="invest-person-filter">
+              <option value="todos" ${showTotal ? 'selected' : ''}>Todos</option>
+              ${people.map((p) => `<option value="${esc(p.id)}" ${p.id === state.investPersonFilter ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+            </select>
+          </div>
           <div class="card flush">
             ${yearRows.length ? yearRows.map(monthHtml).join('')
               : emptyState(icons.chart, rows.length ? `Sem dados em ${vy}.` : 'Sem dados ainda. Crie uma conta poupança ou adicione o histórico.')}
@@ -1316,6 +1335,10 @@ function viewInvest() {
         state.investYear = Number(vy) + Number(b.dataset.iyear);
         route();
       }));
+      root.querySelector('#invest-person-filter').addEventListener('change', (ev) => {
+        state.investPersonFilter = ev.currentTarget.value;
+        route();
+      });
       root.querySelector('#add-history').addEventListener('click', () => openHistoryForm({ people, autoMonths }));
       root.querySelectorAll('[data-edit-month]').forEach((b) => b.addEventListener('click', () =>
         openHistoryForm({ people, autoMonths, ym: b.dataset.editMonth, who: b.dataset.who })));

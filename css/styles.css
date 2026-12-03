@@ -259,6 +259,7 @@ button.list-item:active, a.list-item:active { background: var(--card-2); }
 
 /* ---------- Forms ---------- */
 .field { margin-top: 14px; }
+.invest-filter { margin: 10px 0 12px; }
 .field > label, .field > .label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin: 0 2px 6px; }
 .input, .field select {
   width: 100%; padding: 13px 14px; border-radius: 14px;
