@@ -94,6 +94,12 @@ export const github = {
     const { json } = await request(token, `${repoPath(ref)}/contents/${encodeURIComponent(path)}`, { method: 'PUT', body });
     return json.content.sha;
   },
+
+  async deleteFile(token, ref, path, sha, message) {
+    await request(token, `${repoPath(ref)}/contents/${encodeURIComponent(path)}`, {
+      method: 'DELETE', body: { message, sha },
+    });
+  },
 };
 
 export function isConflict(e) {

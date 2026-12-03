@@ -89,7 +89,7 @@ export function mergeMonths(stored, computed) {
 // ---------------------------------------------------------------------
 export const coupleOps = {
   publishMine(c, profile, name, computed) {
-    const p = (c.people[profile] ||= { name, meta: 0, months: {} });
+    const p = c.people[profile] || fail('Este perfil não está mais ativo.');
     p.name = name;
     p.months = mergeMonths(p.months, computed);
     p.updated_at = new Date().toISOString();
@@ -97,6 +97,11 @@ export const coupleOps = {
   addPerson(c, profile, name) {
     if (c.people[profile]) fail('Esse perfil já existe.');
     c.people[profile] = { name: cleanText(name, 40), meta: 0, months: {} };
+  },
+  removePerson(c, profile) {
+    if (!c.people[profile]) fail('Esse perfil não existe mais.');
+    if (Object.keys(c.people).length <= 1) fail('É necessário manter pelo menos um perfil.');
+    delete c.people[profile];
   },
   // Metas de uma pessoa, mês a mês: metas = { 'AAAA-MM': centavos }, rates = { 'AAAA-MM': taxa }.
   setMetas(c, profile, metas, rates) {

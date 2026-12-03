@@ -353,13 +353,20 @@ function renderCouplePassword(ref, token, env) {
 function renderChooseProfile(ref, token, ci) {
   const people = Object.entries(ci.data.people || {});
   app.innerHTML = authShell(icons.users, 'Quem é você?', `${ref.owner}/${ref.repo}`, `
+    <p class="note">Qualquer pessoa com a senha do casal pode excluir um perfil. É necessário manter pelo menos um.</p>
     <div class="card flush">
       ${people.map(([id, p]) => `
-        <button class="list-item" type="button" data-profile="${esc(id)}">
-          <span class="icon-circle">${icons.users}</span>
-          <span class="main"><div class="title">${esc(p.name)}</div></span>
-          <span class="chev">${icons.right}</span>
-        </button>`).join('')}
+        <div class="profile-row">
+          <button class="list-item profile-select" type="button" data-profile="${esc(id)}">
+            <span class="icon-circle">${icons.users}</span>
+            <span class="main"><div class="title">${esc(p.name)}</div></span>
+            <span class="chev">${icons.right}</span>
+          </button>
+          <button class="profile-delete" type="button" data-delete-profile="${esc(id)}"
+            aria-label="Excluir perfil de ${esc(p.name)}" ${people.length <= 1 ? 'disabled title="É necessário manter pelo menos um perfil"' : ''}>
+            Excluir
+          </button>
+        </div>`).join('')}
       <button class="list-item" type="button" id="new-profile">
         <span class="icon-circle green">${icons.plus}</span>
         <span class="main"><div class="title">Sou uma pessoa nova</div><div class="subtitle">Criar meu perfil com minha senha</div></span>
@@ -368,7 +375,57 @@ function renderChooseProfile(ref, token, ci) {
   app.querySelectorAll('[data-profile]').forEach((b) => b.addEventListener('click', () => {
     renderProfilePassword(ref, token, ci, b.dataset.profile);
   }));
+  app.querySelectorAll('[data-delete-profile]').forEach((b) => b.addEventListener('click', async () => {
+    const profile = b.dataset.deleteProfile;
+    const name = ci.data.people[profile]?.name || profile;
+    const ok = await confirmSheet({
+      title: `Excluir o perfil de ${name}?`,
+      message: 'Isso apaga permanentemente os lançamentos dessa pessoa e o histórico dela em Investimentos. O perfil será removido para todos os usuários.',
+      confirmText: 'Excluir perfil',
+      danger: true,
+    });
+    if (!ok) return;
+    await busy(b, async () => {
+      try {
+        await deleteProfile(ref, token, ci, profile);
+        toast(`Perfil de ${name} excluído.`);
+        renderChooseProfile(ref, token, ci);
+      } catch (e) { showError(e); }
+    });
+  }));
   app.querySelector('#new-profile').addEventListener('click', () => renderNewProfile(ref, token, ci));
+}
+
+async function deleteProfile(ref, token, ci, profile) {
+  const couple = new Vault({
+    path: COUPLE_FILE, token, ref, key: await importRawKey(ci.raw), salt: ci.salt, iter: ci.iter,
+  });
+  await couple.reload();
+  if (!couple.data.people?.[profile]) fail('Esse perfil já foi removido. Atualize a tela.');
+  if (Object.keys(couple.data.people).length <= 1) fail('É necessário manter pelo menos um perfil.');
+
+  const file = await github.getFile(token, ref, personalFile(profile));
+  let personalFileDeleted = false;
+  if (!file.notFound) {
+    try {
+      await github.deleteFile(token, ref, personalFile(profile), file.sha, 'Atualização pelo app');
+      personalFileDeleted = true;
+    } catch (e) {
+      if (e?.status !== 404) throw e;
+      personalFileDeleted = true;
+    }
+  }
+
+  try {
+    await couple.commit((data) => inv.coupleOps.removePerson(data, profile));
+    await couple.flush();
+  } catch (e) {
+    if (personalFileDeleted) {
+      throw new AppError(`Os dados pessoais foram apagados, mas não foi possível atualizar a lista de perfis. Tente excluir o perfil novamente. ${friendlyError(e)}`);
+    }
+    throw e;
+  }
+  ci.data = couple.data;
 }
 
 function renderProfilePassword(ref, token, ci, profile) {

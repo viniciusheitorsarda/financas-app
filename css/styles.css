@@ -150,6 +150,11 @@ button.list-item:active, a.list-item:active { background: var(--card-2); }
 .list-item .amount { font-weight: 500; font-size: 15px; white-space: nowrap; }
 .list-item .amount.transfer { color: var(--blue); }
 .list-item .chev { color: #55536a; }
+.profile-row { display: flex; align-items: stretch; }
+.profile-row + .profile-row { border-top: 1px solid rgba(255,255,255,.035); }
+.profile-row .profile-select { flex: 1; width: auto; }
+.profile-delete { padding: 0 16px; color: var(--red); font-size: 13px; font-weight: 600; }
+.profile-delete:disabled { opacity: .45; }
 
 .icon-circle {
   --c: var(--primary);
