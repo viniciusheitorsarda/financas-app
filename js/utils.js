@@ -110,9 +110,11 @@ export function shortDate(iso) {
 export function friendlyError(err) {
   const msg = String(err?.message || err || '');
   if (err?.name === 'GitHubError') {
+    if (err.status === 0) return 'Não foi possível conectar ao GitHub. Verifique a conexão e tente novamente.';
     if (err.status === 401) return 'Token inválido ou expirado. Em "Mais", use "Desconectar este aparelho" e conecte com um token novo.';
     if (err.status === 403 && /rate limit/i.test(msg)) return 'Limite de uso da API do GitHub atingido. Aguarde alguns minutos.';
-    if (err.status === 403) return 'O token não tem permissão de escrita (Contents: Read and write).';
+    if (err.status === 403) return 'O GitHub recusou esta operação. Verifique o acesso do token ao repositório e a permissão Contents; outras restrições também podem bloquear o acesso.';
+    if (err.status === 429) return 'Limite de uso da API do GitHub atingido. Aguarde e tente novamente.';
     if (err.status === 404) return 'Repositório não encontrado, ou o token não tem acesso a ele.';
     if (err.status >= 500) return 'O GitHub está instável no momento. Tente de novo em instantes.';
     return 'Erro ao falar com o GitHub. Tente novamente.';

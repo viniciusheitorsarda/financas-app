@@ -189,8 +189,6 @@ button.list-item:active, a.list-item:active { background: var(--card-2); }
 /* ---------- Progress ---------- */
 .progress { --pct: 0%; height: 8px; border-radius: 999px; background: var(--line); overflow: hidden; margin-top: 8px; }
 .progress > div { height: 100%; width: var(--pct); background: var(--green); border-radius: 999px; transition: width .4s; }
-.progress.warn > div { background: var(--yellow); }
-.progress.over > div { background: var(--red); }
 
 .budget-item { padding: 14px 16px; width: 100%; text-align: left; display: block; }
 .budget-item + .budget-item { border-top: 1px solid var(--line); }
@@ -281,6 +279,9 @@ button.list-item:active, a.list-item:active { background: var(--card-2); }
   font-size: 36px; font-weight: 800; color: #fff; padding: 4px 0;
 }
 .form-error { color: var(--red); font-size: 13px; margin-top: 10px; min-height: 1em; }
+.login-diagnostic { margin-top: 12px; color: var(--text); }
+.login-diagnostic summary { cursor: pointer; font-weight: 600; }
+.login-diagnostic pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font-size: 12px; line-height: 1.5; padding: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
 .date-row { display: flex; align-items: center; gap: 8px; }
 .date-row .chip { padding: 11px 12px; }
 .date-row .input { flex: 1; min-width: 0; }

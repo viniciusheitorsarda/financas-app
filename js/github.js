@@ -5,10 +5,11 @@ const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
 
 export class GitHubError extends Error {
-  constructor(status, message) {
+  constructor(status, message, diagnostic = {}) {
     super(message || `Erro ${status}`);
     this.name = 'GitHubError';
     this.status = status;
+    this.diagnostic = diagnostic;
   }
 }
 
@@ -32,18 +33,27 @@ async function request(token, path, { method = 'GET', body, etag } = {}) {
   if (body) headers['Content-Type'] = 'application/json';
   if (etag) headers['If-None-Match'] = etag;
 
-  const res = await fetch(API + path, {
+  let res;
+  try { res = await fetch(API + path, {
     method,
     headers,
     body: body ? JSON.stringify(body) : undefined,
     cache: 'no-store',
     credentials: 'omit',
     referrerPolicy: 'no-referrer',
-  });
+  }); } catch {
+    throw new GitHubError(0, 'Não foi possível obter uma resposta do GitHub.', { method, path });
+  }
   if (res.status === 304) return { notModified: true };
   let json = null;
   try { json = await res.json(); } catch { /* corpo vazio */ }
-  if (!res.ok) throw new GitHubError(res.status, json?.message);
+  if (!res.ok) throw new GitHubError(res.status, json?.message, {
+    method, path,
+    requestId: res.headers.get('X-GitHub-Request-Id'),
+    rateRemaining: res.headers.get('X-RateLimit-Remaining'),
+    rateReset: res.headers.get('X-RateLimit-Reset'),
+    retryAfter: res.headers.get('Retry-After'),
+  });
   return { json, etag: res.headers.get('ETag') };
 }
 
@@ -74,7 +84,7 @@ export const github = {
     try {
       res = await request(token, `${repoPath(ref)}/contents/${encodeURIComponent(path)}`, { etag });
     } catch (e) {
-      if (e.status === 404) return { notFound: true };
+      if (e.status === 404) return { notFound: true, error: e };
       throw e;
     }
     if (res.notModified) return res;

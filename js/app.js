@@ -4,6 +4,7 @@ import {
 } from './db.js';
 import * as inv from './invest.js';
 import { github, parseRepo } from './github.js';
+import { diagnoseLogin, showLoginError } from './login-diagnostics.js';
 import { deriveKey, deriveRawKey, importRawKey, sealText, openText, ITERATIONS } from './crypto.js';
 import { local } from './store.js';
 import { icons } from './icons.js';
@@ -87,13 +88,20 @@ async function bootInner() {
 }
 
 async function openSession(device, key) {
-  const token = await openText(key, device.token); // senha errada → WrongPasswordError
   const ref = { owner: device.owner, repo: device.repo };
-  const personal = new Vault({
-    path: personalFile(device.profile), token, ref, key, salt: device.salt, iter: device.iter || ITERATIONS,
+  const context = { ref, profile: device.profile };
+  return diagnoseLogin(context, async (step) => {
+    step('Desbloquear credenciais salvas neste aparelho');
+    const token = await openText(key, device.token);
+    context.token = token;
+    const personal = new Vault({
+      path: personalFile(device.profile), token, ref, key, salt: device.salt, iter: device.iter || ITERATIONS,
+    });
+    step('Ler e descriptografar o arquivo pessoal');
+    await personal.reload();
+    step('Abrir a sessão e os investimentos compartilhados');
+    await finishOpen({ mode: 'github', ref, token, profile: device.profile, personal });
   });
-  await personal.reload();
-  await finishOpen({ mode: 'github', ref, token, profile: device.profile, personal });
 }
 
 async function finishOpen({ mode, ref = null, token = null, profile, personal }) {
@@ -131,11 +139,11 @@ function handleOpenError(e, device) {
   if (e instanceof PasswordChangedError) {
     return renderUnlock(device, { changed: e, message: 'Sua senha foi alterada em outro aparelho. Digite a nova senha.' });
   }
-  if (e?.name === 'WrongPasswordError') return renderUnlock(device, { message: 'Senha incorreta.' });
+  if (e?.name === 'WrongPasswordError') return renderUnlock(device, { message: 'Senha incorreta.', error: e });
   if (e?.name === 'GitHubError' && (e.status === 401 || e.status === 404)) {
     return renderSetup({ repo: `${device.owner}/${device.repo}`, message: friendlyError(e) });
   }
-  renderMessage('Não foi possível abrir', friendlyError(e), { retry: true, device });
+  renderMessage('Não foi possível abrir', friendlyError(e), { retry: true, device, error: e });
 }
 
 async function saveDevice(device, token, key, remember) {
@@ -199,25 +207,29 @@ function pwField(id, label, autocomplete = 'current-password') {
     <input class="input" id="${id}" type="password" autocomplete="${autocomplete}" maxlength="200"></div>`;
 }
 
-function renderMessage(title, text, { retry = false, device = null } = {}) {
+function renderMessage(title, text, { retry = false, device = null, error = null } = {}) {
   app.innerHTML = authShell(icons.wallet, title, '', `
     <div class="card">
-      <p>${esc(text)}</p>
+      <div id="message-error">${esc(text)}</div>
       ${retry ? '<button class="btn btn-primary btn-block" id="retry" type="button">Tentar de novo</button>' : ''}
       ${device ? '<button class="btn btn-ghost btn-block" id="disconnect" type="button">Desconectar este aparelho</button>' : ''}
     </div>`);
   app.querySelector('#retry')?.addEventListener('click', boot);
   app.querySelector('#disconnect')?.addEventListener('click', disconnect);
+  if (error) showLoginError(app.querySelector('#message-error'), error);
 }
 
 // Liga um formulário: valida, roda a ação com o botão "Aguarde…" e mostra erros.
-function onSubmit(form, errorEl, action) {
+function onSubmit(form, errorEl, action, loginContext = null) {
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
     errorEl.textContent = '';
     const submitter = ev.submitter || form.querySelector('[type="submit"]');
     busy(submitter, async () => {
-      try { await action(submitter); } catch (e) { errorEl.textContent = friendlyError(e); }
+      try {
+        if (loginContext) await diagnoseLogin(loginContext(), (step) => action(submitter, step));
+        else await action(submitter);
+      } catch (e) { showLoginError(errorEl, e); }
     });
   });
 }
@@ -261,16 +273,19 @@ function renderSetup({ repo = '', message = '' } = {}) {
 
   app.querySelector('#test-mode')?.addEventListener('click', startLocalMode);
   const form = app.querySelector('#setup-form');
-  onSubmit(form, app.querySelector('#setup-error'), async () => {
+  onSubmit(form, app.querySelector('#setup-error'), async (_, step) => {
+    step('Validar repositório e formato do token');
     const ref = parseRepo(val(form, '#repo')) || fail('Informe o repositório no formato usuario/nome.');
     const token = val(form, '#token').trim();
     if (!/^(github_pat_|ghp_)[A-Za-z0-9_]{20,}$/.test(token)) fail('Token inválido. Ele começa com github_pat_.');
+    step('Consultar acesso ao repositório');
     const info = await github.getRepo(token, ref);
     if (!info.private) fail('Por segurança, o repositório de dados precisa ser PRIVADO. Altere em Settings → General → Danger Zone.');
+    step('Ler o cadastro compartilhado em casal.json');
     const res = await github.getFile(token, ref, COUPLE_FILE);
     if (res.notFound) renderFirstSetup(ref, token);
     else renderCouplePassword(ref, token, parseEnvelope(res.text));
-  });
+  }, () => ({ ref: parseRepo(val(form, '#repo')), token: val(form, '#token').trim() }));
 }
 
 // ---------- Primeira configuração (ninguém usou ainda) ----------
@@ -344,11 +359,12 @@ function renderCouplePassword(ref, token, env) {
     </form>`);
   app.querySelector('#back').addEventListener('click', () => renderSetup({ repo: `${ref.owner}/${ref.repo}` }));
   const form = app.querySelector('#cpw-form');
-  onSubmit(form, app.querySelector('#cpw-error'), async () => {
+  onSubmit(form, app.querySelector('#cpw-error'), async (_, step) => {
+    step('Validar a senha do casal e abrir a lista de perfis');
     const raw = await deriveRawKey(val(form, '#cpw'), env.kdf.salt, env.kdf.iter);
     const data = await decryptEnvelope(env, await importRawKey(raw));
     renderChooseProfile(ref, token, { raw, salt: env.kdf.salt, iter: env.kdf.iter, data });
-  });
+  }, () => ({ ref, token }));
 }
 
 function renderChooseProfile(ref, token, ci) {
@@ -441,21 +457,27 @@ function renderProfilePassword(ref, token, ci, profile) {
     </form>`);
   app.querySelector('#back').addEventListener('click', () => renderChooseProfile(ref, token, ci));
   const form = app.querySelector('#pp-form');
-  onSubmit(form, app.querySelector('#pp-error'), async () => {
+  onSubmit(form, app.querySelector('#pp-error'), async (_, step) => {
+    step('Buscar o arquivo pessoal no GitHub');
     const res = await github.getFile(token, ref, personalFile(profile));
-    if (res.notFound) fail('Os dados desse perfil não foram encontrados no repositório.');
+    if (res.notFound) throw res.error;
+    step('Validar o formato do arquivo pessoal');
     const env = parseEnvelope(res.text);
+    step('Validar a senha pessoal e descriptografar os dados');
     const key = await deriveKey(val(form, '#pw'), env.kdf.salt, env.kdf.iter);
     const personal = new Vault({ path: personalFile(profile), token, ref, key, salt: env.kdf.salt, iter: env.kdf.iter });
     await personal.accept(res);
+    step('Atualizar o vínculo com os investimentos');
     if (personal.data.couple?.key !== ci.raw) {
       await personal.commit((d) => { d.couple = { key: ci.raw, salt: ci.salt, iter: ci.iter }; });
     }
+    step('Salvar o acesso neste aparelho');
     await saveDevice({ owner: ref.owner, repo: ref.repo, profile, salt: personal.salt, iter: personal.iter },
       token, key, form.querySelector('#remember').checked);
+    step('Abrir a sessão e os investimentos compartilhados');
     await finishOpen({ mode: 'github', ref, token, profile, personal });
     enterApp();
-  });
+  }, () => ({ ref, token, profile, name }));
 }
 
 function renderNewProfile(ref, token, ci) {
@@ -499,7 +521,7 @@ function renderNewProfile(ref, token, ci) {
 }
 
 // ---------- Desbloqueio (aparelho já conectado) ----------
-function renderUnlock(device, { message = '', changed = null } = {}) {
+function renderUnlock(device, { message = '', changed = null, error = null } = {}) {
   resetSession();
   closeSheet();
   app.innerHTML = authShell(icons.lock, 'App bloqueado', `${device.owner}/${device.repo}`, `
@@ -520,6 +542,7 @@ function renderUnlock(device, { message = '', changed = null } = {}) {
     if (ok) await disconnect();
   });
   const form = app.querySelector('#unlock-form');
+  if (error) showLoginError(app.querySelector('#unlock-error'), error);
   onSubmit(form, app.querySelector('#unlock-error'), async () => {
     const pw = val(form, '#pw');
     const remember = form.querySelector('#remember').checked;
@@ -814,7 +837,6 @@ function emptyState(icon, text, action = '') {
   return `<div class="empty">${icon}<div>${esc(text)}</div>${action}</div>`;
 }
 
-const barClass = (p) => (p > 100 ? 'over' : p >= 80 ? 'warn' : '');
 
 // =====================================================================
 // Início
@@ -838,7 +860,7 @@ function viewHome() {
          <div class="budget-item">
            <div class="row"><span class="main">Total</span>${icons.right}</div>
            <div class="budget-remaining">${budgetSpent > budgetTotal ? `Excedeu ${money(budgetSpent - budgetTotal)}` : `Resta ${money(budgetTotal - budgetSpent)}`}</div>
-           <div class="progress ${barClass(p)}" data-pct="${p}"><div></div></div>
+           <div class="progress" data-pct="${p}"><div></div></div>
            <div class="meta"><span>${money(budgetSpent)} de ${money(budgetTotal)}</span><span>${p}%</span></div>
          </div></a>`
     : `<div class="card">${emptyState(icons.target, 'Sem orçamento para este mês.', '<a class="btn" href="#/orcamento">Criar orçamento</a>')}</div>`;
@@ -1616,7 +1638,7 @@ function viewBudget() {
         <span class="main">${esc(r.cat?.name || '—')}</span>
         <span class="small ${r.pct > 100 ? 'neg' : 'muted'}">${r.pct}%</span>
       </div>
-      <div class="progress ${barClass(r.pct)}" data-pct="${r.pct}"><div></div></div>
+      <div class="progress" data-pct="${r.pct}"><div></div></div>
       <div class="meta"><span>${money(r.used)} de ${money(r.amount)}</span>
         <span class="${r.amount - r.used < 0 ? 'neg' : ''}">${r.amount - r.used < 0 ? `Excedeu ${money(r.used - r.amount)}` : `Resta ${money(r.amount - r.used)}`}</span></div>
     </button>`;
@@ -1632,7 +1654,7 @@ function viewBudget() {
             <div><div class="label">Orçado</div><div class="value">${money(totalLimit)}</div></div>
             <div><div class="label">Gasto</div><div class="value ${totalUsed > totalLimit ? 'neg' : ''}">${money(totalUsed)}</div></div>
           </div>
-          <div class="progress ${barClass(totalPct)}" data-pct="${totalPct}"><div></div></div>
+          <div class="progress" data-pct="${totalPct}"><div></div></div>
           <div class="meta-row small muted">${remaining >= 0 ? `Disponível: <b class="pos">${money(remaining)}</b>` : `Acima do orçamento: <b class="neg">${money(-remaining)}</b>`}</div>
         </div>
         <section class="section">

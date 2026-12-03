@@ -74,7 +74,7 @@ export const newSalt = () => b64(randomBytes(16));
 const RETRY_MS = 15_000;
 const isTransient = (e) => e?.name === 'TypeError'
   || /Failed to fetch|NetworkError|Load failed/i.test(String(e?.message || ''))
-  || (e?.name === 'GitHubError' && (e.status >= 500 || (e.status === 403 && /rate limit/i.test(e.message))));
+  || (e?.name === 'GitHubError' && (e.status === 0 || e.status === 429 || e.status >= 500 || (e.status === 403 && /rate limit/i.test(e.message))));
 
 export class Vault {
   // Avisos para a tela (definidos pelo app.js):
@@ -108,7 +108,11 @@ export class Vault {
       return;
     }
     const res = await github.getFile(this.token, this.ref, this.path);
-    if (res.notFound) throw new AppError(`O arquivo ${this.path} não foi encontrado no repositório.`);
+    if (res.notFound) {
+      const error = new AppError(`O arquivo ${this.path} não foi encontrado no repositório.`);
+      error.githubError = res.error;
+      throw error;
+    }
     await this.accept(res);
     await this.restoreOutbox();
   }
