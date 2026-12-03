@@ -1153,8 +1153,8 @@ function viewInvest() {
         <div class="stats">
           <div><div class="label">Meta do ano</div><div class="value">${money(meta)}</div></div>
           <div><div class="label">Guardado no ano</div><div class="value ${saved < 0 ? 'neg' : ''}">${money(saved)}</div></div>
-          <div><div class="label">Guardado médio (12 meses)</div><div class="value ${p.avg.guardado < 0 ? 'neg' : ''}">${money(p.avg.guardado)}</div></div>
-          <div><div class="label">Juros médio (12 meses)</div><div class="value">${pct(p.avg.juros)} <span class="muted small">a.m.</span></div></div>
+          <div><div class="label">Guardado médio<br>(últ. 12 meses)</div><div class="value ${p.avg.guardado < 0 ? 'neg' : ''}">${money(p.avg.guardado)}</div></div>
+          <div><div class="label">Juros médio<br>(últ. 12 meses)</div><div class="value">${pct(p.avg.juros)} <span class="muted small">a.m.</span></div></div>
         </div>
       </button>`;
   };
