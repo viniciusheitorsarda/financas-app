@@ -1198,10 +1198,55 @@ function viewInvest() {
 
   const total = people.reduce((s, p) => s + latestBalance(p, cur), 0);
   const eoyRow = rows.find((r) => r.ym === eoy);
+  const eoyLabel = vy < year ? 'Executado' : eoyRow?.status === 'atual' ? 'Realizado até agora' : 'Projeção';
   const hasSavings = D().accounts.some((a) => a.type === 'poupanca');
   const settingsBtn = `<button class="icon-btn" type="button" id="plan-settings" aria-label="Configurar plano">${icons.gear}</button>`;
 
   // Mesmo card para todos (quem estiver olhando vê exatamente o mesmo e pode editar a meta de qualquer um).
+  const openCalculation = (kind) => {
+    const isMeta = kind === 'meta';
+    const title = isMeta ? `Demonstrativo da Meta — ${vy}` : `Demonstrativo de ${eoyLabel} — ${vy}`;
+    const detailRows = yearRows.filter((r) => !isMeta || r.planned != null);
+    const table = detailRows.length ? `
+      <div class="calc-table-wrap">
+        <table class="calc-table">
+          <thead><tr>${(isMeta
+            ? ['Mês', 'Saldo planejado anterior', 'Juros da meta', 'Aporte da meta', 'Meta calculada']
+            : ['Mês', 'Saldo inicial', 'Aportes', 'Retiradas', 'Rendimentos', 'Saldo final'])
+            .map((heading) => `<th>${heading}</th>`).join('')}</tr></thead>
+          <tbody>${detailRows.map((r) => isMeta
+            ? `<tr>
+                <td>${esc(monthLabel(r.ym))}</td>
+                <td>${money(Math.round(r.plannedBreakdown.initial))}</td>
+                <td>${money(Math.round(r.plannedBreakdown.interest))}</td>
+                <td>${money(Math.round(r.plannedBreakdown.contribution))}</td>
+                <td class="total">${money(r.planned)}</td>
+              </tr>`
+            : `<tr>
+                <td>${esc(monthLabel(r.ym))}<div class="small muted">${r.status === 'projecao' ? 'Projeção' : r.status === 'atual' ? 'Realizado até agora' : 'Executado'}</div></td>
+                <td>${money(r.inicial)}</td>
+                <td>${money(r.aporte)}</td>
+                <td>${money(r.retirada)}</td>
+                <td>${money(r.rendimento)}</td>
+                <td class="total ${r.status === 'projecao' ? 'proj' : ''}">${money(r.final)}</td>
+              </tr>`).join('')}</tbody>
+        </table>
+      </div>` : `<div class="muted calc-empty">Não há valores para demonstrar neste ano.</div>`;
+    const explanation = isMeta
+      ? 'A cada mês, o saldo planejado anterior é atualizado pelos juros definidos para cada pessoa e soma-se a meta de aporte. Os juros são calculados individualmente; os valores exibidos são arredondados para centavos.'
+      : 'Saldo final = saldo inicial + aportes − retiradas + rendimentos. Meses futuros são estimados com as médias dos últimos 12 meses fechados.';
+    const sheet = openSheet(`
+      <div class="sheet-handle"></div>
+      <div class="calc-heading">
+        <h2 id="calc-title">${esc(title)}</h2>
+        <button type="button" class="icon-btn" id="calc-close" aria-label="Fechar demonstrativo">×</button>
+      </div>
+      <p class="note">${explanation}</p>
+      ${table}`);
+    sheet.setAttribute('aria-labelledby', 'calc-title');
+    sheet.querySelector('#calc-close').addEventListener('click', closeSheet);
+  };
+
   const personCard = (p) => {
     const meta = inv.yearMonths(vy).reduce((sum, ym) => sum + inv.metaFor(p, ym), 0);
     const saved = Object.entries(p.months).filter(([ym]) => ym.startsWith(`${vy}-`) && ym <= cur)
@@ -1297,10 +1342,14 @@ function viewInvest() {
         <section class="section">
           <div class="section-title">Fim de ${esc(vy)}</div>
           <div class="year-cards">
-            <div class="card"><div class="label">Meta</div>
-              <div class="value">${eoyRow?.planned != null ? money(eoyRow.planned) : '—'}</div></div>
-            <div class="card"><div class="label">${vy < year ? 'Executado' : eoyRow?.status === 'atual' ? 'Realizado até agora' : 'Projeção'}</div>
-              <div class="value ${eoyRow?.status === 'projecao' ? 'proj' : ''}">${eoyRow ? money(eoyRow.final) : '—'}</div></div>
+            <button type="button" class="card calc-card" data-invest-calc="meta" aria-label="Ver demonstrativo de cálculo da Meta">
+              <div class="label">Meta</div>
+              <div class="value">${eoyRow?.planned != null ? money(eoyRow.planned) : '—'}</div>
+            </button>
+            <button type="button" class="card calc-card" data-invest-calc="realizado" aria-label="Ver demonstrativo de cálculo de ${esc(eoyLabel)}">
+              <div class="label">${esc(eoyLabel)}</div>
+              <div class="value ${eoyRow?.status === 'projecao' ? 'proj' : ''}">${eoyRow ? money(eoyRow.final) : '—'}</div>
+            </button>
           </div>
         </section>
 
@@ -1315,8 +1364,7 @@ function viewInvest() {
         <section class="section">
           <div class="section-title">Mês a mês em ${esc(vy)} <button type="button" id="add-history">+ Histórico</button></div>
           <div class="field invest-filter">
-            <label for="invest-person-filter">Filtrar por pessoa</label>
-            <select id="invest-person-filter">
+            <select id="invest-person-filter" aria-label="Filtrar por pessoa">
               <option value="todos" ${showTotal ? 'selected' : ''}>Todos</option>
               ${people.map((p) => `<option value="${esc(p.id)}" ${p.id === state.investPersonFilter ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
             </select>
@@ -1331,6 +1379,8 @@ function viewInvest() {
     bind(root) {
       root.querySelector('#plan-settings').addEventListener('click', () => openPlanSettings(plan));      root.querySelectorAll('[data-person]').forEach((b) => b.addEventListener('click', () =>
         openMetaForm(people.find((p) => p.id === b.dataset.person), Number(vy))));
+      root.querySelectorAll('[data-invest-calc]').forEach((b) => b.addEventListener('click', () =>
+        openCalculation(b.dataset.investCalc)));
       root.querySelectorAll('[data-iyear]').forEach((b) => b.addEventListener('click', () => {
         state.investYear = Number(vy) + Number(b.dataset.iyear);
         route();

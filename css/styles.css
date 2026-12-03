@@ -399,6 +399,16 @@ button.list-item:active, a.list-item:active { background: var(--card-2); }
 .year-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .year-cards .card { padding: 14px; }
 .year-cards .value { font-size: 17px; margin-top: 2px; }
+.year-cards .calc-card { width: 100%; text-align: left; }
+.calc-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.calc-heading h2 { margin: 8px 0 4px; }
+.calc-table-wrap { overflow-x: auto; margin: 12px -4px 0; }
+.calc-table { width: 100%; min-width: 560px; border-collapse: collapse; font-size: 13px; }
+.calc-table th { color: var(--muted); font-size: 11px; font-weight: 600; text-align: right; padding: 8px 6px; }
+.calc-table th:first-child, .calc-table td:first-child { text-align: left; }
+.calc-table td { border-top: 1px solid var(--line); padding: 8px 6px; text-align: right; white-space: nowrap; }
+.calc-table td.total { font-weight: 700; }
+.calc-empty { padding: 18px 4px 4px; text-align: center; }
 
 .person-card { padding: 16px; width: 100%; text-align: left; display: block; }
 .person-card + .person-card { margin-top: 12px; }

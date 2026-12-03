@@ -237,10 +237,24 @@ export function buildSeries(couple, currentYm, horizonYm, viewYear = currentYm.s
   const planned = [...startOf];
   for (const r of rows) {
     if (r.ym < planStart) continue;
+    const plannedInitial = planned.reduce((s, value) => s + value, 0);
+    let plannedInterest = 0;
+    let plannedContribution = 0;
     people.forEach((p, i) => { // precisão total, como na planilha
-      planned[i] = planned[i] * (1 + rateFor(p, plan, r.ym)) + metaFor(p, r.ym);
+      const rate = rateFor(p, plan, r.ym);
+      const contribution = metaFor(p, r.ym);
+      plannedInterest += planned[i] * rate;
+      plannedContribution += contribution;
+      planned[i] = planned[i] * (1 + rate) + contribution;
     });
-    r.planned = Math.round(planned.reduce((s, v) => s + v, 0));
+    const plannedFinal = planned.reduce((s, v) => s + v, 0);
+    r.planned = Math.round(plannedFinal);
+    r.plannedBreakdown = {
+      initial: plannedInitial,
+      interest: plannedInterest,
+      contribution: plannedContribution,
+      final: plannedFinal,
+    };
   }
   for (const r of rows) {
     r.meta = metaTotalAt(r.ym);
