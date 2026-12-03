@@ -883,8 +883,8 @@ function openNewMenu() {
     <h2>Novo lançamento</h2>
     <div class="card flush">
       <button class="list-item" type="button" data-new="despesa"><span class="icon-circle red">${icons.down}</span><span class="main"><div class="title">Despesa</div><div class="subtitle">Gastos e pagamentos</div></span><span class="chev">${icons.right}</span></button>
-      <button class="list-item" type="button" data-new="receita"><span class="icon-circle green">${icons.up}</span><span class="main"><div class="title">Receita</div><div class="subtitle">Salário, rendimentos…</div></span><span class="chev">${icons.right}</span></button>
-      <button class="list-item" type="button" data-new="transferencia"><span class="icon-circle blue">${icons.transfer}</span><span class="main"><div class="title">Transferência</div><div class="subtitle">Entre suas contas (ex.: aporte na poupança)</div></span><span class="chev">${icons.right}</span></button>
+      <button class="list-item" type="button" data-new="receita"><span class="icon-circle green">${icons.up}</span><span class="main"><div class="title">Receita</div><div class="subtitle">Salário e rendimentos</div></span><span class="chev">${icons.right}</span></button>
+      <button class="list-item" type="button" data-new="transferencia"><span class="icon-circle blue">${icons.transfer}</span><span class="main"><div class="title">Transferência</div><div class="subtitle">Entre suas contas</div></span><span class="chev">${icons.right}</span></button>
     </div>`);
   sheet.querySelectorAll('[data-new]').forEach((b) => b.addEventListener('click', () => openTxForm({ type: b.dataset.new })));
 }
